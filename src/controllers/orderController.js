@@ -207,6 +207,20 @@ exports.getOrder = catchAsync(async (req, res, next) => {
     return next(new AppError("Order not found", 404));
   }
 
+  const isFullAdmin = ["superadmin", "admin"].includes(req.user.role);
+
+  const isAuthorizedSubadmin =
+    req.user.role === "subadmin" &&
+    (req.user.permissions || []).includes("orders:read");
+
+  const isOwner = order.user && String(order.user._id) === String(req.user._id);
+
+  if (!isFullAdmin && !isAuthorizedSubadmin && !isOwner) {
+    return next(
+      new AppError("You are not authorized to access this order.", 403),
+    );
+  }
+
   res.status(200).json({
     status: "success",
     data: order,
@@ -465,6 +479,26 @@ exports.verifyPayment = catchAsync(async (req, res, next) => {
 
   if (!reference) {
     return next(new AppError("Payment reference missing", 400));
+  }
+
+  const order = await Order.findOne({
+    "paymentResult.reference": reference,
+  });
+
+  if (!order) {
+    return next(new AppError("Order not found.", 404));
+  }
+
+  const isFullAdmin = ["superadmin", "admin"].includes(req.user.role);
+
+  const isAuthorizedSubadmin =
+    req.user.role === "subadmin" &&
+    (req.user.permissions || []).includes("orders:read");
+
+  const isOwner = String(order.user) === String(req.user._id);
+
+  if (!isFullAdmin && !isAuthorizedSubadmin && !isOwner) {
+    return next(new AppError("You cannot verify another user's payment.", 403));
   }
 
   /*

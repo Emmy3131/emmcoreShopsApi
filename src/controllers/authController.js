@@ -448,6 +448,60 @@ exports.restrictTo = (...roles) => {
   };
 };
 
+
+/*
+=====================================================
+PERMISSION-BASED AUTHORIZATION
+=====================================================
+*/
+
+// Super Admin and Admin have full administrative permissions.
+// Assistant Admins must have the specific permission requested.
+exports.restrictToPermission = (...requiredPermissions) => {
+  return (req, res, next) => {
+    if (!req.user) {
+      return next(
+        new AppError("You must be logged in.", 401)
+      );
+    }
+
+    // Full administrative access.
+    if (
+      ["superadmin", "admin"].includes(req.user.role)
+    ) {
+      return next();
+    }
+
+    // Only Assistant Admins can use assigned permissions.
+    if (req.user.role !== "subadmin") {
+      return next(
+        new AppError(
+          "You do not have permission to perform this operation.",
+          403
+        )
+      );
+    }
+
+    const userPermissions = req.user.permissions || [];
+
+    const hasPermission = requiredPermissions.some(
+      (permission) => userPermissions.includes(permission)
+    );
+
+    if (!hasPermission) {
+      return next(
+        new AppError(
+          "Your Assistant Admin account does not have permission to perform this operation.",
+          403
+        )
+      );
+    }
+
+    next();
+  };
+};
+
+
 /*
 =====================================================
 GET CURRENTLY LOGGED-IN USER

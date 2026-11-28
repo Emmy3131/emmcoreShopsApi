@@ -25,6 +25,8 @@ const walletRoutes = require("./routes/walletRoutes");
 const withdrawalRoutes = require("./routes/withdrawalRoutes");
 const adminReferralRoutes = require("./routes/adminRoutes");
 
+const staffRoutes = require("./routes/staffsRoutes");
+
 const app = express();
 
 /* =====================================================
@@ -179,6 +181,9 @@ app.use("/api/v1/wishlist", wishListRoutes);
 app.use("/api/v1/withdrawal", withdrawalRoutes);
 
 app.use("/api/v1/admin", adminReferralRoutes);
+
+
+app.use("/api/v1/staff", staffRoutes);
 
 /* =====================================================
    NOT FOUND

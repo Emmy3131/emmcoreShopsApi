@@ -1,4 +1,3 @@
-
 const mongoose = require("mongoose");
 const User = require("../models/UserModel");
 const Order = require("../models/OrderModel");
@@ -17,9 +16,14 @@ GET ALL USERS
 GET /api/v1/users
 =====================================================
 */
+
 exports.getUsers = async (req, res, next) => {
   try {
-    const users = await User.find().select("-password");
+    const users = await User.find({
+      role: { $in: ["user", "vendor"] },
+    })
+      .select(safeUserFields)
+      .sort("-createdAt");
 
     res.status(200).json({
       status: "success",
@@ -37,6 +41,7 @@ GET ONE USER
 GET /api/v1/users/:id
 =====================================================
 */
+
 exports.getUser = async (req, res, next) => {
   try {
     const { id } = req.params;
@@ -45,10 +50,19 @@ exports.getUser = async (req, res, next) => {
       return next(new AppError("Invalid user ID.", 400));
     }
 
-    const user = await User.findById(id).select("-password");
+    const user = await User.findById(id).select(safeUserFields);
 
     if (!user) {
       return next(new AppError("No user found with that ID.", 404));
+    }
+
+    if (!isCustomerAccount(user)) {
+      return next(
+        new AppError(
+          "This account cannot be accessed through customer management.",
+          403,
+        ),
+      );
     }
 
     res.status(200).json({
@@ -109,10 +123,9 @@ exports.createUser = async (req, res, next) => {
     };
 
     const missingFields = Object.entries(requiredFields)
-      .filter(([, value]) =>
-        value === undefined ||
-        value === null ||
-        String(value).trim() === ""
+      .filter(
+        ([, value]) =>
+          value === undefined || value === null || String(value).trim() === "",
       )
       .map(([field]) => field);
 
@@ -190,7 +203,7 @@ exports.createUser = async (req, res, next) => {
 
     // Never return the password or password confirmation.
     const safeUser = await User.findById(newUser._id).select(
-      "-password -passwordResetToken -passwordResetExpires"
+      "-password -passwordResetToken -passwordResetExpires",
     );
 
     return res.status(201).json({
@@ -227,6 +240,7 @@ UPDATE USER
 PATCH /api/v1/users/:id
 =====================================================
 */
+
 exports.updateUser = async (req, res, next) => {
   try {
     const { id } = req.params;
@@ -235,14 +249,33 @@ exports.updateUser = async (req, res, next) => {
       return next(new AppError("Invalid user ID.", 400));
     }
 
-    // Password changes must go through the password endpoint.
+    const user = await User.findById(id);
+
+    if (!user) {
+      return next(new AppError("No user found with that ID.", 404));
+    }
+
+    if (!isCustomerAccount(user)) {
+      return next(
+        new AppError(
+          "You cannot modify administrative accounts through customer management.",
+          403,
+        ),
+      );
+    }
+
     const forbiddenFields = [
       "password",
       "passwordConfirm",
       "role",
+      "permissions",
+      "staffSlot",
       "referralBonus",
       "walletBalance",
       "bankAccount",
+      "status",
+      "isOnline",
+      "lastSeen",
     ];
 
     for (const field of forbiddenFields) {
@@ -250,8 +283,8 @@ exports.updateUser = async (req, res, next) => {
         return next(
           new AppError(
             `You cannot update "${field}" through this endpoint.`,
-            400
-          )
+            400,
+          ),
         );
       }
     }
@@ -265,7 +298,6 @@ exports.updateUser = async (req, res, next) => {
       "address",
       "dateOfBirth",
       "gender",
-      "status",
     ];
 
     const updateData = {};
@@ -276,21 +308,29 @@ exports.updateUser = async (req, res, next) => {
       }
     }
 
-    const user = await User.findByIdAndUpdate(id, updateData, {
+    if (Object.keys(updateData).length === 0) {
+      return next(
+        new AppError("Please provide at least one valid field to update.", 400),
+      );
+    }
+
+    const updatedUser = await User.findByIdAndUpdate(id, updateData, {
       new: true,
       runValidators: true,
-    }).select("-password");
-
-    if (!user) {
-      return next(new AppError("No user found with that ID.", 404));
-    }
+    }).select(safeUserFields);
 
     res.status(200).json({
       status: "success",
       message: "User updated successfully.",
-      data: { user },
+      data: { user: updatedUser },
     });
   } catch (error) {
+    if (error.code === 11000) {
+      return next(
+        new AppError("That email or phone number is already registered.", 409),
+      );
+    }
+
     next(error);
   }
 };
@@ -301,6 +341,7 @@ DELETE USER
 DELETE /api/v1/users/:id
 =====================================================
 */
+
 exports.deleteUser = async (req, res, next) => {
   try {
     const { id } = req.params;
@@ -309,11 +350,28 @@ exports.deleteUser = async (req, res, next) => {
       return next(new AppError("Invalid user ID.", 400));
     }
 
-    const user = await User.findByIdAndDelete(id);
+    if (String(req.user._id) === String(id)) {
+      return next(
+        new AppError("You cannot delete your own account here.", 403),
+      );
+    }
+
+    const user = await User.findById(id);
 
     if (!user) {
       return next(new AppError("No user found with that ID.", 404));
     }
+
+    if (!isCustomerAccount(user)) {
+      return next(
+        new AppError(
+          "Administrative accounts cannot be deleted through customer management.",
+          403,
+        ),
+      );
+    }
+
+    await User.findByIdAndDelete(id);
 
     res.status(204).json({
       status: "success",
@@ -351,8 +409,8 @@ exports.updateMe = async (req, res, next) => {
         return next(
           new AppError(
             `You cannot update "${field}" through this endpoint.`,
-            400
-          )
+            400,
+          ),
         );
       }
     }
@@ -400,6 +458,7 @@ TOGGLE USER STATUS
 PATCH /api/v1/users/:id/toggle-status
 =====================================================
 */
+
 exports.toggleUserStatus = async (req, res, next) => {
   try {
     const { id } = req.params;
@@ -408,19 +467,44 @@ exports.toggleUserStatus = async (req, res, next) => {
       return next(new AppError("Invalid user ID.", 400));
     }
 
+    if (String(req.user._id) === String(id)) {
+      return next(
+        new AppError("You cannot deactivate your own account here.", 403),
+      );
+    }
+
     const user = await User.findById(id);
 
     if (!user) {
       return next(new AppError("No user found with that ID.", 404));
     }
 
+    if (!isCustomerAccount(user)) {
+      return next(
+        new AppError(
+          "Administrative account status must be managed through staff management.",
+          403,
+        ),
+      );
+    }
+
     user.status = user.status === "active" ? "inactive" : "active";
+
     await user.save();
 
     res.status(200).json({
       status: "success",
       message: `User status changed to ${user.status}.`,
-      data: { user },
+      data: {
+        user: {
+          _id: user._id,
+          firstName: user.firstName,
+          lastName: user.lastName,
+          email: user.email,
+          role: user.role,
+          status: user.status,
+        },
+      },
     });
   } catch (error) {
     next(error);
@@ -441,7 +525,36 @@ exports.getAllOrderByAUser = async (req, res, next) => {
       return next(new AppError("Invalid user ID.", 400));
     }
 
-    const orders = await Order.find({ user: id });
+    /*
+=====================================================
+HELPERS: CUSTOMER ACCOUNT SECURITY
+=====================================================
+*/
+
+    const isCustomerAccount = (user) => {
+      return user && ["user", "vendor"].includes(user.role);
+    };
+
+    const safeUserFields =
+      "-password -passwordConfirm -passwordResetToken -passwordResetExpires -bankAccount -walletBalance -referralBonus";
+
+    const isFullAdmin = ["superadmin", "admin"].includes(req.user.role);
+
+    const hasOrderPermission =
+      req.user.role === "subadmin" &&
+      (req.user.permissions || []).includes("orders:read");
+
+    const isOwner = String(req.user._id) === String(id);
+
+    if (!isFullAdmin && !hasOrderPermission && !isOwner) {
+      return next(
+        new AppError("You are not authorized to access these orders.", 403),
+      );
+    }
+
+    const orders = await Order.find({ user: id })
+      .populate("orderItems.product")
+      .sort("-createdAt");
 
     res.status(200).json({
       status: "success",
@@ -523,8 +636,8 @@ exports.addAddress = async (req, res, next) => {
       return next(
         new AppError(
           "Please provide fullName, phone, state, city, address and country.",
-          400
-        )
+          400,
+        ),
       );
     }
 
@@ -727,8 +840,8 @@ exports.updatePassword = async (req, res, next) => {
       return next(
         new AppError(
           "Please provide currentPassword, password and passwordConfirm.",
-          400
-        )
+          400,
+        ),
       );
     }
 
@@ -738,7 +851,7 @@ exports.updatePassword = async (req, res, next) => {
 
     if (password.length < 8) {
       return next(
-        new AppError("Password must contain at least 8 characters.", 400)
+        new AppError("Password must contain at least 8 characters.", 400),
       );
     }
 
@@ -750,7 +863,7 @@ exports.updatePassword = async (req, res, next) => {
 
     const isCorrect = await user.correctPassword(
       currentPassword,
-      user.password
+      user.password,
     );
 
     if (!isCorrect) {

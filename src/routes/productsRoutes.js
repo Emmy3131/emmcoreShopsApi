@@ -5,100 +5,101 @@ const productController = require("../controllers/productsConttroller");
 const authController = require("../controllers/authController");
 const upload = require("../middlewares/uploadMiddlewares");
 
-/*
-=====================================================
-PUBLIC PRODUCT ROUTES
-These routes do not require authentication.
-=====================================================
-*/
+// ================================================
+// PUBLIC PRODUCT ROUTES
+// ================================================
 
-// Get all products
 router.get("/", productController.getProducts);
-
-// Search products
 router.get("/search", productController.searchProducts);
-
-// New arrivals
 router.get("/new-arrivals", productController.getNewArrivals);
-
-// Trending products
 router.get("/trending", productController.getTrendingProducts);
-
-// Flash sale products
 router.get("/flash-sale", productController.getFlashSaleProducts);
-
-// Products by category
 router.get("/category/:id", productController.getProductsByCategory);
-
-// Related products
 router.get("/related/:id", productController.getRelatedProducts);
 
-// Get a single product by ID
-// Keep this route after the named routes above.
+// ================================================
+// ADMIN PRODUCT STATISTICS
+// ================================================
+
+router.get(
+  "/admin/stats",
+  authController.protect,
+  authController.restrictToPermission("products:read"),
+  productController.productStats,
+);
+
+// ================================================
+// CREATE PRODUCT
+// ================================================
+
+router.post(
+  "/",
+  authController.protect,
+  authController.restrictToPermission("products:create"),
+  upload.single("image"),
+  productController.createProduct,
+);
+
+// ================================================
+// UPDATE PRODUCT
+// ================================================
+
+router.patch(
+  "/:id",
+  authController.protect,
+  authController.restrictToPermission("products:update"),
+  upload.single("image"),
+  productController.updateProduct,
+);
+
+// ================================================
+// PRODUCT ACTIONS
+// ================================================
+
+router.patch(
+  "/:id/toggle-active",
+  authController.protect,
+  authController.restrictToPermission("products:update"),
+  productController.toggleActive,
+);
+
+router.patch(
+  "/:id/toggle-featured",
+  authController.protect,
+  authController.restrictToPermission("products:update"),
+  productController.toggleFeatured,
+);
+
+router.patch(
+  "/:id/toggle-trending",
+  authController.protect,
+  authController.restrictToPermission("products:update"),
+  productController.toggleTrending,
+);
+
+router.patch(
+  "/:id/toggle-flash-sale",
+  authController.protect,
+  authController.restrictToPermission("products:update"),
+  productController.toggleFlashSale,
+);
+
+// ================================================
+// DELETE PRODUCT
+// ================================================
+
+router.delete(
+  "/:id",
+  authController.protect,
+  authController.restrictToPermission("products:delete"),
+  productController.deleteProduct,
+);
+
+// ================================================
+// GET SINGLE PRODUCT
+// Keep this public route after administrative routes.
+// ================================================
+
 router.get("/:id", productController.getProduct);
-
-/*
-=====================================================
-ADMIN AUTHENTICATION
-All routes below require an authenticated admin.
-=====================================================
-*/
-
-router.use(authController.protect);
-router.use(authController.restrictTo("admin"));
-
-/*
-=====================================================
-ADMIN STATISTICS
-=====================================================
-*/
-
-router.get("/admin/stats", productController.productStats);
-
-/*
-=====================================================
-CREATE PRODUCT
-=====================================================
-*/
-
-// Accept a multipart/form-data request with an image field.
-// Multer provides the uploaded file as req.file.
-router.post("/", upload.single("image"), productController.createProduct);
-
-/*
-=====================================================
-UPDATE PRODUCT
-=====================================================
-*/
-
-// The image field is optional when updating a product.
-// If supplied, the new image is uploaded to Cloudinary.
-router.patch("/:id", upload.single("image"), productController.updateProduct);
-
-/*
-=====================================================
-DELETE PRODUCT
-=====================================================
-*/
-
-router.delete("/:id", productController.deleteProduct);
-
-/*
-=====================================================
-PRODUCT ACTIONS
-=====================================================
-*/
-
-// Toggle product active status
-router.patch("/:id/toggle-active", productController.toggleActive);
-
-// Toggle featured status
-router.patch("/:id/toggle-featured", productController.toggleFeatured);
-
-// Toggle trending status
-router.patch("/:id/toggle-trending", productController.toggleTrending);
-
-// Toggle flash sale status
-router.patch("/:id/toggle-flash-sale", productController.toggleFlashSale);
 
 module.exports = router;

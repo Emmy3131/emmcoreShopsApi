@@ -14,7 +14,7 @@ PROTECT ALL ADMIN ROUTES
 
 router.use(authController.protect);
 
-router.use(authController.restrictTo("admin"));
+router.use(authController.restrictTo("admin", "superadmin"));
 
 /*
 =====================================================

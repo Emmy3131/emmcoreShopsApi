@@ -3,6 +3,26 @@ const bcrypt = require("bcryptjs");
 const validator = require("validator");
 const crypto = require("crypto");
 
+const USER_ROLES = ["user", "vendor", "subadmin", "admin", "superadmin"];
+
+const ADMIN_PERMISSIONS = [
+  "products:read",
+  "products:create",
+  "products:update",
+  "products:delete",
+  "orders:read",
+  "orders:update",
+  "customers:read",
+  "customers:update",
+];
+
+const ASSISTANT_ADMIN_PROFILES = [
+  "product-manager",
+  "order-manager",
+  "customer-relations-manager",
+  "custom",
+];
+
 const userSchema = new mongoose.Schema(
   {
     firstName: {
@@ -20,10 +40,45 @@ const userSchema = new mongoose.Schema(
     role: {
       type: String,
       enum: {
-        values: ["user", "admin", "vendor"],
-        message: "Role must be user, admin, or vendor.",
+        values: USER_ROLES,
+        message: "Invalid user role.",
       },
       default: "user",
+    },
+
+    // Assistant Admin permissions.
+    permissions: {
+      type: [
+        {
+          type: String,
+          enum: {
+            values: ADMIN_PERMISSIONS,
+            message: "Invalid administrative permission.",
+          },
+        },
+      ],
+      default: [],
+    },
+
+    // Identifies the Assistant Admin's assigned profile.
+    staffProfile: {
+      type: String,
+      enum: {
+        values: ASSISTANT_ADMIN_PROFILES,
+        message: "Invalid Assistant Admin profile.",
+      },
+    },
+
+    // Each Assistant Admin must occupy slot 1, 2, or 3.
+    staffSlot: {
+      type: Number,
+      enum: {
+        values: [1, 2, 3],
+        message: "Assistant Admin slot must be 1, 2, or 3.",
+      },
+      required: function () {
+        return this.role === "subadmin";
+      },
     },
 
     dateOfBirth: {
@@ -55,14 +110,11 @@ const userSchema = new mongoose.Schema(
       select: false,
     },
 
-    // Used by signup and password-change operations.
-
     passwordConfirm: {
       type: String,
       select: false,
       validate: {
         validator: function (value) {
-          // Existing users only need confirmation when changing a password.
           if (!this.isNew && !this.isModified("password")) {
             return true;
           }
@@ -90,7 +142,6 @@ const userSchema = new mongoose.Schema(
       trim: true,
     },
 
-    // Keep this spelling consistent with authController.
     passwordChangedAt: Date,
 
     address: {
@@ -198,6 +249,19 @@ const userSchema = new mongoose.Schema(
   },
 );
 
+// Prevent two Assistant Admins from occupying the same slot.
+// Only documents with role "subadmin" are included.
+userSchema.index(
+  { staffSlot: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      role: "subadmin",
+    },
+    name: "unique_assistant_admin_slot",
+  },
+);
+
 // Generate a referral code for new users.
 userSchema.pre("save", function () {
   if (!this.referralCode) {
@@ -206,13 +270,12 @@ userSchema.pre("save", function () {
   }
 });
 
-// Hash the password only when it changes.
+// Hash password only when it changes.
 userSchema.pre("save", async function () {
   if (!this.isModified("password")) return;
 
   this.password = await bcrypt.hash(this.password, 12);
 
-  // Remove confirmation before MongoDB validation/persistence.
   this.passwordConfirm = undefined;
 
   if (!this.isNew) {
@@ -220,7 +283,7 @@ userSchema.pre("save", async function () {
   }
 });
 
-// Compare a login candidate against the stored password hash.
+// Compare login password.
 userSchema.methods.correctPassword = async function (
   candidatePassword,
   userPassword,
@@ -228,7 +291,7 @@ userSchema.methods.correctPassword = async function (
   return bcrypt.compare(candidatePassword, userPassword);
 };
 
-// Check whether the password changed after a JWT was issued.
+// Check whether password changed after JWT was issued.
 userSchema.methods.changedPasswordAfter = function (JWTTimestamp) {
   if (!this.passwordChangedAt) return false;
 
@@ -237,7 +300,7 @@ userSchema.methods.changedPasswordAfter = function (JWTTimestamp) {
   return JWTTimestamp < changedTimestamp;
 };
 
-// Create a hashed password-reset token.
+// Create password-reset token.
 userSchema.methods.createPasswordResetToken = function () {
   const resetToken = crypto.randomBytes(32).toString("hex");
 
