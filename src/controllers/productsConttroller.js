@@ -266,7 +266,6 @@ exports.getTrendingProducts = catchAsync(async (req, res) => {
   const products = await Product.find({
     isTrending: true,
   }).sort({ createdAt: -1 })
-    .limit(8)
   .populate("category");
 
   res.status(200).json({
@@ -307,7 +306,6 @@ NEW ARRIVALS
 exports.getNewArrivals = catchAsync(async (req, res) => {
   const products = await Product.find()
     .sort({ createdAt: -1 })
-    .limit(8)
     .populate("category");
 
   res.status(200).json({
