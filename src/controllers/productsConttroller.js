@@ -265,7 +265,9 @@ TRENDING PRODUCTS
 exports.getTrendingProducts = catchAsync(async (req, res) => {
   const products = await Product.find({
     isTrending: true,
-  }).populate("category");
+  }).sort({ createdAt: -1 })
+    .limit(8)
+  .populate("category");
 
   res.status(200).json({
     status: "success",
