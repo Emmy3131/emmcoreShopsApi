@@ -3,7 +3,10 @@ const ApiFeatures = require("../utils/ApiFeatures");
 const catchAsync = require("../utils/catchAsync");
 const AppError = require("../utils/appError");
 
-const { uploadImage, deleteImage } = require("../../src/services/cloudinaryServices");
+const {
+  uploadImage,
+  deleteImage,
+} = require("../../src/services/cloudinaryServices");
 
 /*
 =====================================================
@@ -247,7 +250,9 @@ PRODUCTS BY CATEGORY
 exports.getProductsByCategory = catchAsync(async (req, res) => {
   const products = await Product.find({
     category: req.params.id,
-  }).limit(50).populate("category");
+  })
+    .limit(50)
+    .populate("category");
 
   res.status(200).json({
     status: "success",
@@ -265,8 +270,9 @@ TRENDING PRODUCTS
 exports.getTrendingProducts = catchAsync(async (req, res) => {
   const products = await Product.find({
     isTrending: true,
-  }).sort({ createdAt: -1 })
-  .populate("category");
+  })
+    .sort({ createdAt: -1 })
+    .populate("category");
 
   res.status(200).json({
     status: "success",
@@ -304,9 +310,22 @@ NEW ARRIVALS
 */
 
 exports.getNewArrivals = catchAsync(async (req, res) => {
-  const products = await Product.find()
+  const query = {
+    isActive: true,
+  };
+
+  const limit = Number(req.query.limit);
+
+  let productsQuery = Product.find(query)
     .sort({ createdAt: -1 })
     .populate("category");
+
+  // Apply a limit only when the frontend requests one.
+  if (Number.isInteger(limit) && limit > 0) {
+    productsQuery = productsQuery.limit(limit);
+  }
+
+  const products = await productsQuery;
 
   res.status(200).json({
     status: "success",
