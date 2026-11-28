@@ -268,11 +268,19 @@ TRENDING PRODUCTS
 */
 
 exports.getTrendingProducts = catchAsync(async (req, res) => {
-  const products = await Product.find({
+  const query = Product.find({
     isTrending: true,
   })
     .sort({ createdAt: -1 })
     .populate("category");
+
+  const limit = Number.parseInt(req.query.limit, 10);
+
+  if (Number.isInteger(limit) && limit > 0) {
+    query.limit(limit);
+  }
+
+  const products = await query;
 
   res.status(200).json({
     status: "success",
