@@ -247,7 +247,7 @@ PRODUCTS BY CATEGORY
 exports.getProductsByCategory = catchAsync(async (req, res) => {
   const products = await Product.find({
     category: req.params.id,
-  }).populate("category");
+  }).limit(50).populate("category");
 
   res.status(200).json({
     status: "success",
