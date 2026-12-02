@@ -10,6 +10,17 @@ HELPER: CHECK VALID MONGODB OBJECT ID
 */
 const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
 
+const safeUserFields = [
+  "firstName",
+  "lastName",
+  "email",
+  "phone",
+  "role",
+  "status",
+  "country",
+  "createdAt",
+];
+
 /*
 =====================================================
 GET ALL USERS
