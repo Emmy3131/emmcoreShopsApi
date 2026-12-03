@@ -35,10 +35,20 @@ const heroBannerSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+
+    learnMoreText: {
+      type: String,
+      default: "Learn More",
+    },
+
+    learnMoreLink: {
+      type: String,
+      default: "",
+    },
   },
   {
     timestamps: true,
-  }
+  },
 );
 
 module.exports = mongoose.model("HeroBanner", heroBannerSchema);
