@@ -27,6 +27,7 @@ const adminReferralRoutes = require("./routes/adminRoutes");
 
 const staffRoutes = require("./routes/staffsRoutes");
 const superAdminRoutes = require("./routes/superAdminRoutes");
+const adminAccountsRoutes = require("./routes/adminAccountsRoutes");
 
 const app = express();
 
@@ -186,6 +187,7 @@ app.use("/api/v1/admin", adminReferralRoutes);
 
 app.use("/api/v1/staff", staffRoutes);
 app.use("/api/v1/superadmin", superAdminRoutes);
+app.use("/api/v1/admin-accounts", adminAccountsRoutes);
 
 /* =====================================================
    NOT FOUND
