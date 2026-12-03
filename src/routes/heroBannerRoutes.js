@@ -1,65 +1,47 @@
+
 const express = require("express");
 const router = express.Router();
+
 const HeroBannerController = require("../controllers/heroBannerController");
 const authController = require("../controllers/authController");
 
-/*
-================================
-PUBLIC HERO BANNER
-================================
-*/
-
-// Homepage slider
+// PUBLIC
 router.get("/", HeroBannerController.getHeroBanner);
 
-/*
-================================
-ADMIN HERO BANNER
-================================
-*/
-
-// Get all banners for admin
+// ADMIN AND SUPER ADMIN
 router.get(
   "/admin",
   authController.protect,
-  authController.restrictTo("admin"),
-  HeroBannerController.getHeroBanners,
+  authController.restrictTo("admin", "superadmin"),
+  HeroBannerController.getHeroBanners
 );
-
-// Create banner
 
 router.post(
   "/",
   authController.protect,
-  authController.restrictTo("admin"),
-  HeroBannerController.createHeroBanner,
+  authController.restrictTo("admin", "superadmin"),
+  HeroBannerController.createHeroBanner
 );
-
-// Get single banner
 
 router.get(
   "/:id",
   authController.protect,
-  authController.restrictTo("admin"),
-  HeroBannerController.getSingleHeroBanner,
+  authController.restrictTo("admin", "superadmin"),
+  HeroBannerController.getSingleHeroBanner
 );
-
-// Update banner
 
 router.patch(
   "/:id",
   authController.protect,
-  authController.restrictTo("admin"),
-  HeroBannerController.updateHeroBanner,
+  authController.restrictTo("admin", "superadmin"),
+  HeroBannerController.updateHeroBanner
 );
-
-// Delete banner
 
 router.delete(
   "/:id",
   authController.protect,
-  authController.restrictTo("admin"),
-  HeroBannerController.deleteHeroBanner,
+  authController.restrictTo("admin", "superadmin"),
+  HeroBannerController.deleteHeroBanner
 );
 
 module.exports = router;
