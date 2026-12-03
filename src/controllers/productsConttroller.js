@@ -62,7 +62,6 @@ exports.getProducts = catchAsync(async (req, res) => {
   )
     .filter()
     .sort()
-    .limitFields()
     .paginate();
 
   // Get paginated products.
