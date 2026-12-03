@@ -65,11 +65,36 @@ exports.getProducts = catchAsync(async (req, res) => {
     .limitFields()
     .paginate();
 
+  // Get paginated products.
   const products = await features.query;
+
+  // Calculate pagination information using the same filters.
+  const countFeatures = new ApiFeatures(Product.find(), req.query).filter();
+
+  const totalProducts = await countFeatures.query.countDocuments();
+
+  const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+
+  const limit = Math.min(
+    100,
+    Math.max(1, Number.parseInt(req.query.limit, 10) || 20),
+  );
+
+  const totalPages = Math.max(1, Math.ceil(totalProducts / limit));
 
   res.status(200).json({
     status: "success",
     results: products.length,
+
+    pagination: {
+      total: totalProducts,
+      page,
+      limit,
+      pages: totalPages,
+      hasNextPage: page < totalPages,
+      hasPreviousPage: page > 1,
+    },
+
     data: products,
   });
 });
