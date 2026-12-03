@@ -27,7 +27,7 @@ const adminReferralRoutes = require("./routes/adminRoutes");
 
 const staffRoutes = require("./routes/staffsRoutes");
 const superAdminRoutes = require("./routes/superAdminRoutes");
-const adminAccountsRoutes = require("./routes/adminAccountsRoutes");
+const adminAccountsRoutes = require("./routes/adminAccountsRoute");
 
 const app = express();
 
