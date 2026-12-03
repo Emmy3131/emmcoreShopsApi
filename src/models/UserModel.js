@@ -83,12 +83,13 @@ const userSchema = new mongoose.Schema(
 
     dateOfBirth: {
       type: Date,
-      required: [true, "Date of birth is required"],
+      required: false,
     },
 
     gender: {
       type: String,
       enum: ["male", "female", "other"],
+      required: false,
     },
 
     email: {

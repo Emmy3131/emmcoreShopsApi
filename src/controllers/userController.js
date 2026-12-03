@@ -105,6 +105,7 @@ Expected JSON body:
 }
 =====================================================
 */
+
 exports.createUser = async (req, res, next) => {
   try {
     const {
@@ -120,7 +121,7 @@ exports.createUser = async (req, res, next) => {
       gender,
     } = req.body;
 
-    // Validate required fields before accessing the database.
+    // Only these fields are compulsory.
     const requiredFields = {
       firstName,
       lastName,
@@ -130,13 +131,14 @@ exports.createUser = async (req, res, next) => {
       phone,
       country,
       address,
-      dateOfBirth,
     };
 
     const missingFields = Object.entries(requiredFields)
       .filter(
         ([, value]) =>
-          value === undefined || value === null || String(value).trim() === "",
+          value === undefined ||
+          value === null ||
+          String(value).trim() === "",
       )
       .map(([field]) => field);
 
@@ -148,7 +150,6 @@ exports.createUser = async (req, res, next) => {
       });
     }
 
-    // Confirm the passwords match.
     if (password !== passwordConfirm) {
       return res.status(400).json({
         status: "fail",
@@ -156,7 +157,6 @@ exports.createUser = async (req, res, next) => {
       });
     }
 
-    // Check password length before saving.
     if (password.length < 8) {
       return res.status(400).json({
         status: "fail",
@@ -164,29 +164,43 @@ exports.createUser = async (req, res, next) => {
       });
     }
 
-    // Validate date of birth.
-    const dob = new Date(dateOfBirth);
+    // Date of birth is optional, but validate it when supplied.
+    let dob;
 
-    if (Number.isNaN(dob.getTime()) || dob >= new Date()) {
+    if (dateOfBirth) {
+      dob = new Date(dateOfBirth);
+
+      if (Number.isNaN(dob.getTime()) || dob >= new Date()) {
+        return res.status(400).json({
+          status: "fail",
+          message: "Please provide a valid date of birth in the past.",
+        });
+      }
+    }
+
+    // Validate gender when supplied.
+    const allowedGenders = ["male", "female", "other"];
+
+    if (gender && !allowedGenders.includes(String(gender).toLowerCase())) {
       return res.status(400).json({
         status: "fail",
-        message: "Please provide a valid date of birth in the past.",
+        message: "Please provide a valid gender.",
       });
     }
 
-    // Check whether email or phone is already registered.
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const normalizedPhone = String(phone).trim();
+
     const existingUser = await User.findOne({
       $or: [
-        { email: String(email).trim().toLowerCase() },
-        { phone: String(phone).trim() },
+        { email: normalizedEmail },
+        { phone: normalizedPhone },
       ],
     });
 
     if (existingUser) {
       const duplicateField =
-        existingUser.email === String(email).trim().toLowerCase()
-          ? "email"
-          : "phone";
+        existingUser.email === normalizedEmail ? "email" : "phone";
 
       return res.status(409).json({
         status: "fail",
@@ -194,25 +208,22 @@ exports.createUser = async (req, res, next) => {
       });
     }
 
-    /*
-      IMPORTANT:
-      Do not hash the password here.
-      UserModel's pre-save hook hashes it automatically.
-    */
     const newUser = await User.create({
       firstName: String(firstName).trim(),
       lastName: String(lastName).trim(),
-      email: String(email).trim().toLowerCase(),
+      email: normalizedEmail,
       password,
       passwordConfirm,
-      phone: String(phone).trim(),
+      phone: normalizedPhone,
       country: String(country).trim(),
       address: String(address).trim(),
-      dateOfBirth: dob,
-      ...(gender ? { gender } : {}),
+
+      ...(dob ? { dateOfBirth: dob } : {}),
+      ...(gender
+        ? { gender: String(gender).toLowerCase() }
+        : {}),
     });
 
-    // Never return the password or password confirmation.
     const safeUser = await User.findById(newUser._id).select(
       "-password -passwordResetToken -passwordResetExpires",
     );
@@ -223,7 +234,6 @@ exports.createUser = async (req, res, next) => {
       data: { user: safeUser },
     });
   } catch (error) {
-    // Handle duplicate-key errors caused by concurrent requests.
     if (error.code === 11000) {
       const field = Object.keys(error.keyPattern || {})[0] || "field";
 
@@ -233,7 +243,6 @@ exports.createUser = async (req, res, next) => {
       });
     }
 
-    // Mongoose schema validation errors.
     if (error.name === "ValidationError") {
       return res.status(400).json({
         status: "fail",
@@ -244,6 +253,7 @@ exports.createUser = async (req, res, next) => {
     next(error);
   }
 };
+
 
 /*
 =====================================================

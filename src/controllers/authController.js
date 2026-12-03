@@ -80,6 +80,13 @@ SIGNUP
 POST /api/v1/users/signup
 =====================================================
 */
+
+/*
+=====================================================
+SIGNUP
+POST /api/v1/users/signup
+=====================================================
+*/
 exports.signup = catchAsync(async (req, res, next) => {
   const {
     firstName,
@@ -95,7 +102,7 @@ exports.signup = catchAsync(async (req, res, next) => {
     referralCode,
   } = req.body;
 
-  // Validate required fields from UserModel.
+  // Only these fields are compulsory.
   const requiredFields = {
     firstName,
     lastName,
@@ -105,14 +112,14 @@ exports.signup = catchAsync(async (req, res, next) => {
     phone,
     country,
     address,
-    dateOfBirth,
   };
 
   const missingFields = Object.entries(requiredFields)
-    .filter(([, value]) =>
-      value === undefined ||
-      value === null ||
-      String(value).trim() === ""
+    .filter(
+      ([, value]) =>
+        value === undefined ||
+        value === null ||
+        String(value).trim() === ""
     )
     .map(([field]) => field);
 
@@ -125,6 +132,15 @@ exports.signup = catchAsync(async (req, res, next) => {
     );
   }
 
+  // Validate email.
+  const normalizedEmail = String(email).trim().toLowerCase();
+  const normalizedPhone = String(phone).trim();
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    return next(new AppError("Please provide a valid email address.", 400));
+  }
+
+  // Validate password.
   if (password !== passwordConfirm) {
     return next(
       new AppError("Password and password confirmation do not match.", 400)
@@ -137,17 +153,47 @@ exports.signup = catchAsync(async (req, res, next) => {
     );
   }
 
+  // Date of birth is optional.
+  let validatedDateOfBirth;
+
+  if (dateOfBirth) {
+    validatedDateOfBirth = new Date(dateOfBirth);
+
+    if (
+      Number.isNaN(validatedDateOfBirth.getTime()) ||
+      validatedDateOfBirth >= new Date()
+    ) {
+      return next(
+        new AppError("Please provide a valid date of birth in the past.", 400)
+      );
+    }
+  }
+
+  // Gender is optional, but must be valid if supplied.
+  let validatedGender;
+
+  if (gender) {
+    validatedGender = String(gender).trim().toLowerCase();
+
+    const allowedGenders = ["male", "female", "other"];
+
+    if (!allowedGenders.includes(validatedGender)) {
+      return next(
+        new AppError("Please provide a valid gender.", 400)
+      );
+    }
+  }
+
+  // Check for existing email or phone number.
   const existingUser = await User.findOne({
     $or: [
-      { email: String(email).trim().toLowerCase() },
-      { phone: String(phone).trim() },
+      { email: normalizedEmail },
+      { phone: normalizedPhone },
     ],
   });
 
   if (existingUser) {
-    if (
-      existingUser.email === String(email).trim().toLowerCase()
-    ) {
+    if (existingUser.email === normalizedEmail) {
       return next(
         new AppError("An account with this email already exists.", 409)
       );
@@ -158,35 +204,46 @@ exports.signup = catchAsync(async (req, res, next) => {
     );
   }
 
-  // UserModel hashes the password in its pre-save hook.
-  const user = await User.create({
-    firstName,
-    lastName,
-    email,
+  // Create account.
+  // UserModel handles password hashing through its pre-save hook.
+  const userData = {
+    firstName: String(firstName).trim(),
+    lastName: String(lastName).trim(),
+    email: normalizedEmail,
     password,
     passwordConfirm,
-    phone,
-    country,
-    address,
-    dateOfBirth,
-    ...(gender ? { gender } : {}),
-  });
+    phone: normalizedPhone,
+    country: String(country).trim(),
+    address: String(address).trim(),
+  };
+
+  // Only add optional fields when they have values.
+  if (validatedDateOfBirth) {
+    userData.dateOfBirth = validatedDateOfBirth;
+  }
+
+  if (validatedGender) {
+    userData.gender = validatedGender;
+  }
+
+  const user = await User.create(userData);
 
   /*
   =====================================
   CREATE REFERRAL RECORD
   =====================================
   */
-  if (referralCode) {
+  if (referralCode && String(referralCode).trim()) {
     await ReferralService.createReferral({
-      referralCode,
+      referralCode: String(referralCode).trim(),
       newUserId: user._id,
     });
   }
 
-  // Correct order: user, status code, Express response.
+  // Generate JWT, set cookie and return user.
   return createSendToken(user, 201, res);
 });
+
 
 /*
 =====================================================
