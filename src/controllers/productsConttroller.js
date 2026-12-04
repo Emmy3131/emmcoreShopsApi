@@ -55,36 +55,42 @@ GET ALL PRODUCTS
 =====================================================
 */
 
+
 exports.getProducts = catchAsync(async (req, res) => {
-  const features = new ApiFeatures(
+  // Apply the same filters to the product query and count query.
+  const productFeatures = new ApiFeatures(
     Product.find().populate("category"),
-    req.query,
+    req.query
   )
     .filter()
     .sort()
     .paginate();
 
-  // Get paginated products.
-  const products = await features.query;
+  const countFeatures = new ApiFeatures(
+    Product.find(),
+    req.query
+  ).filter();
 
-  // Calculate pagination information using the same filters.
-  const countFeatures = new ApiFeatures(Product.find(), req.query).filter();
+  const [products, totalProducts] = await Promise.all([
+    productFeatures.query,
+    countFeatures.query.countDocuments(),
+  ]);
 
-  const totalProducts = await countFeatures.query.countDocuments();
-
-  const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+  const page = Math.max(
+    1,
+    Number.parseInt(req.query.page, 10) || 1
+  );
 
   const limit = Math.min(
     100,
-    Math.max(1, Number.parseInt(req.query.limit, 10) || 20),
+    Math.max(1, Number.parseInt(req.query.limit, 10) || 20)
   );
 
-  const totalPages = Math.max(1, Math.ceil(totalProducts / limit));
+  const totalPages = Math.ceil(totalProducts / limit);
 
   res.status(200).json({
     status: "success",
     results: products.length,
-
     pagination: {
       total: totalProducts,
       page,
@@ -93,10 +99,10 @@ exports.getProducts = catchAsync(async (req, res) => {
       hasNextPage: page < totalPages,
       hasPreviousPage: page > 1,
     },
-
     data: products,
   });
 });
+
 
 /*
 =====================================================
