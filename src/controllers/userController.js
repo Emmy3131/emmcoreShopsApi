@@ -23,6 +23,16 @@ const safeUserFields = [
 
 /*
 =====================================================
+HELPER: CHECK CUSTOMER-MANAGED ACCOUNT
+=====================================================
+*/
+
+const isCustomerAccount = (user) => {
+  return user && ["user", "vendor"].includes(user.role);
+};
+
+/*
+=====================================================
 GET ALL USERS
 GET /api/v1/users
 =====================================================
@@ -136,9 +146,7 @@ exports.createUser = async (req, res, next) => {
     const missingFields = Object.entries(requiredFields)
       .filter(
         ([, value]) =>
-          value === undefined ||
-          value === null ||
-          String(value).trim() === "",
+          value === undefined || value === null || String(value).trim() === "",
       )
       .map(([field]) => field);
 
@@ -192,10 +200,7 @@ exports.createUser = async (req, res, next) => {
     const normalizedPhone = String(phone).trim();
 
     const existingUser = await User.findOne({
-      $or: [
-        { email: normalizedEmail },
-        { phone: normalizedPhone },
-      ],
+      $or: [{ email: normalizedEmail }, { phone: normalizedPhone }],
     });
 
     if (existingUser) {
@@ -219,9 +224,7 @@ exports.createUser = async (req, res, next) => {
       address: String(address).trim(),
 
       ...(dob ? { dateOfBirth: dob } : {}),
-      ...(gender
-        ? { gender: String(gender).toLowerCase() }
-        : {}),
+      ...(gender ? { gender: String(gender).toLowerCase() } : {}),
     });
 
     const safeUser = await User.findById(newUser._id).select(
@@ -253,7 +256,6 @@ exports.createUser = async (req, res, next) => {
     next(error);
   }
 };
-
 
 /*
 =====================================================
@@ -409,6 +411,7 @@ UPDATE MY PROFILE
 PATCH /api/v1/users/updateMe
 =====================================================
 */
+
 exports.updateMe = async (req, res, next) => {
   try {
     if (!req.user || !req.user._id) {
@@ -419,10 +422,16 @@ exports.updateMe = async (req, res, next) => {
       "password",
       "passwordConfirm",
       "role",
+      "permissions",
+      "staffProfile",
+      "staffSlot",
       "referralBonus",
       "walletBalance",
       "bankAccount",
       "status",
+      "isOnline",
+      "lastSeen",
+      "email",
     ];
 
     for (const field of forbiddenFields) {
@@ -454,13 +463,19 @@ exports.updateMe = async (req, res, next) => {
       }
     }
 
+    if (Object.keys(updateData).length === 0) {
+      return next(
+        new AppError("Please provide at least one valid field to update.", 400),
+      );
+    }
+
     const user = await User.findByIdAndUpdate(req.user._id, updateData, {
       new: true,
       runValidators: true,
-    }).select("-password");
+    }).select("-password -passwordResetToken -passwordResetExpires");
 
     if (!user) {
-      return next(new AppError("Your user account could not be found.", 404));
+      return next(new AppError("Your account could not be found.", 404));
     }
 
     res.status(200).json({
@@ -538,6 +553,7 @@ GET ALL ORDERS FOR A USER
 GET /api/v1/users/:id/orders
 =====================================================
 */
+
 exports.getAllOrderByAUser = async (req, res, next) => {
   try {
     const { id } = req.params;
@@ -546,18 +562,22 @@ exports.getAllOrderByAUser = async (req, res, next) => {
       return next(new AppError("Invalid user ID.", 400));
     }
 
-    /*
-=====================================================
-HELPERS: CUSTOMER ACCOUNT SECURITY
-=====================================================
-*/
+    // Confirm that the target account exists.
+    const targetUser = await User.findById(id).select("role");
 
-    const isCustomerAccount = (user) => {
-      return user && ["user", "vendor"].includes(user.role);
-    };
+    if (!targetUser) {
+      return next(new AppError("No user found with that ID.", 404));
+    }
 
-    const safeUserFields =
-      "-password -passwordConfirm -passwordResetToken -passwordResetExpires -bankAccount -walletBalance -referralBonus";
+    // Only customer-managed accounts can be accessed here.
+    if (!isCustomerAccount(targetUser)) {
+      return next(
+        new AppError(
+          "Orders can only be accessed through customer management for customer accounts.",
+          403,
+        ),
+      );
+    }
 
     const isFullAdmin = ["superadmin", "admin"].includes(req.user.role);
 
@@ -565,7 +585,10 @@ HELPERS: CUSTOMER ACCOUNT SECURITY
       req.user.role === "subadmin" &&
       (req.user.permissions || []).includes("orders:read");
 
-    const isOwner = String(req.user._id) === String(id);
+    // Customers and vendors may access only their own orders.
+    const isOwner =
+      ["user", "vendor"].includes(req.user.role) &&
+      String(req.user._id) === String(id);
 
     if (!isFullAdmin && !hasOrderPermission && !isOwner) {
       return next(

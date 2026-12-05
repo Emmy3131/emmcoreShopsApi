@@ -1,3 +1,6 @@
+const mongoose = require("mongoose");
+const crypto = require("crypto");
+
 const Cart = require("../models/CartModel");
 const Product = require("../models/ProductsModel");
 const Order = require("../models/OrderModel");
@@ -8,169 +11,273 @@ const prepareOrderData = require("../utils/prepareOrderData");
 const Email = require("../utils/email");
 const referralServices = require("../services/ReferralServices");
 
-const crypto = require("crypto");
+const PAYSTACK_BASE_URL = "https://api.paystack.co";
+const PAYSTACK_CURRENCY = "NGN";
+
+const ORDER_STATUSES = [
+  "pending",
+  "processing",
+  "shipped",
+  "delivered",
+  "cancelled",
+];
+
+/*
+=====================================================
+COMMON HELPERS
+=====================================================
+*/
+
+const isValidObjectId = (id) => mongoose.isValidObjectId(id);
+
+const isCustomerOwner = (order, user) => {
+  const orderUserId = order?.user?._id || order?.user;
+
+  return (
+    user?.role === "user" &&
+    orderUserId &&
+    String(orderUserId) === String(user._id)
+  );
+};
+
+const hasOrderReadPermission = (user) => {
+  if (["superadmin", "admin"].includes(user?.role)) {
+    return true;
+  }
+
+  return (
+    user?.role === "subadmin" &&
+    (user.permissions || []).includes("orders:read")
+  );
+};
+
+const getExpectedAmount = (order) => Math.round(Number(order.totalPrice) * 100);
+
+const verifyPaystackPaymentData = (order, paymentData) => {
+  if (!paymentData || paymentData.status !== "success") {
+    throw new Error("Paystack has not confirmed a successful payment.");
+  }
+
+  if (paymentData.reference !== order.paymentResult?.reference) {
+    throw new Error("Payment reference does not match this order.");
+  }
+
+  if (Number(paymentData.amount) !== getExpectedAmount(order)) {
+    throw new Error("Payment amount does not match the order total.");
+  }
+
+  if (paymentData.currency !== PAYSTACK_CURRENCY) {
+    throw new Error("Payment currency is invalid.");
+  }
+};
 
 /*
 =====================================================
 COMPLETE SUCCESSFUL PAYMENT
 =====================================================
 
-This helper is used by:
+Used by:
+1. Paystack webhook
+2. Manual payment verification
 
-1. Paystack Webhook
-2. Manual Payment Verification
+MongoDB transaction protects stock updates and order
+payment status from partial completion.
 
-It prevents duplicated payment processing.
+The order is marked paid inside the transaction before
+stock is deducted. If any stock update fails, the
+transaction rolls everything back.
+
+MongoDB Atlas supports transactions on its replica-set
+deployments.
+=====================================================
 */
 
-const completeSuccessfulPayment = async (reference) => {
-  /*
-  =====================================================
-  FIND ORDER
-  =====================================================
-  */
-
-  const order = await Order.findOne({
-    "paymentResult.reference": reference,
-  });
-
-  if (!order) {
-    throw new Error(`Order not found for reference: ${reference}`);
+const completeSuccessfulPayment = async (reference, paymentData) => {
+  if (!reference || !paymentData) {
+    throw new Error("Payment reference and verification data are required.");
   }
 
-  /*
-  =====================================================
-  PREVENT DUPLICATE PROCESSING
-  =====================================================
-  */
+  const session = await mongoose.startSession();
 
-  if (order.paymentStatus === "paid") {
-    return {
-      order,
-      alreadyProcessed: true,
-    };
-  }
-
-  /*
-  =====================================================
-  CHECK STOCK
-  =====================================================
-  */
-
-  for (const item of order.orderItems) {
-    const product = await Product.findById(item.product);
-
-    if (!product) {
-      throw new Error(`Product not found: ${item.name}`);
-    }
-
-    if (product.stock < item.quantity) {
-      throw new Error(`${product.name} does not have enough stock`);
-    }
-  }
-
-  /*
-  =====================================================
-  REDUCE STOCK
-  =====================================================
-  */
-
-  for (const item of order.orderItems) {
-    const product = await Product.findById(item.product);
-
-    product.stock -= item.quantity;
-
-    await product.save();
-  }
-
-  /*
-  =====================================================
-  MARK ORDER AS PAID
-  =====================================================
-  */
-
-  order.paymentStatus = "paid";
-
-  order.orderStatus = "processing";
-
-  order.isPaid = true;
-
-  order.paidAt = Date.now();
-
-  await order.save();
-
-  console.log("ORDER MARKED AS PAID:", order._id.toString());
-
-  /*
-  =====================================================
-  PROCESS REFERRAL BONUS
-  =====================================================
-
-  IMPORTANT:
-
-  This happens only after successful payment.
-
-  The referral service checks:
-
-  1. Is there a referral?
-  2. Is the order amount high enough?
-  3. Has the bonus already been paid?
-  4. Credit the referrer's wallet.
-  =====================================================
-  */
+  let result;
 
   try {
-    const referral = await referralServices.processOrderReferral({
-      userId: order.user,
-      orderId: order._id,
-      orderAmount: order.totalPrice,
+    await session.withTransaction(async () => {
+      const order = await Order.findOne({
+        "paymentResult.reference": reference,
+      }).session(session);
+
+      if (!order) {
+        throw new Error(`Order not found for reference: ${reference}`);
+      }
+
+      // Confirm the payment data belongs to this order.
+      verifyPaystackPaymentData(order, paymentData);
+
+      // Idempotency: never process an already-paid order again.
+      if (order.paymentStatus === "paid") {
+        result = {
+          order,
+          alreadyProcessed: true,
+        };
+
+        return;
+      }
+
+      if (!["pending", "failed"].includes(order.paymentStatus)) {
+        throw new Error(
+          `Cannot complete an order with payment status: ${order.paymentStatus}`,
+        );
+      }
+
+      if (order.paymentMethod !== "paystack") {
+        throw new Error("This order is not a Paystack payment.");
+      }
+
+      /*
+      ================================================
+      CLAIM PAYMENT INSIDE TRANSACTION
+      ================================================
+      */
+
+      const updatedOrder = await Order.findOneAndUpdate(
+        {
+          _id: order._id,
+          paymentStatus: {
+            $in: ["pending", "failed"],
+          },
+        },
+        {
+          $set: {
+            paymentStatus: "paid",
+            orderStatus: "processing",
+            isPaid: true,
+            paidAt: new Date(),
+
+            "paymentResult.status": paymentData.status,
+            "paymentResult.amount": paymentData.amount,
+            "paymentResult.id": paymentData.id
+              ? String(paymentData.id)
+              : undefined,
+            "paymentResult.email_address":
+              paymentData.customer?.email || undefined,
+            "paymentResult.channel": paymentData.channel || undefined,
+          },
+        },
+        {
+          new: true,
+          session,
+          runValidators: true,
+        },
+      );
+
+      if (!updatedOrder) {
+        const latestOrder = await Order.findById(order._id).session(session);
+
+        if (latestOrder?.paymentStatus === "paid") {
+          result = {
+            order: latestOrder,
+            alreadyProcessed: true,
+          };
+
+          return;
+        }
+
+        throw new Error("Unable to claim this payment for processing.");
+      }
+
+      /*
+      ================================================
+      REDUCE PRODUCT STOCK ATOMICALLY
+      ================================================
+      */
+
+      for (const item of order.orderItems) {
+        if (
+          !item.product ||
+          !Number.isInteger(Number(item.quantity)) ||
+          Number(item.quantity) <= 0
+        ) {
+          throw new Error("Invalid product or quantity in this order.");
+        }
+
+        const product = await Product.findOneAndUpdate(
+          {
+            _id: item.product,
+            stock: {
+              $gte: Number(item.quantity),
+            },
+          },
+          {
+            $inc: {
+              stock: -Number(item.quantity),
+            },
+          },
+          {
+            new: true,
+            session,
+          },
+        );
+
+        if (!product) {
+          throw new Error(
+            `Insufficient stock or product unavailable: ${item.name}`,
+          );
+        }
+      }
+
+      result = {
+        order: updatedOrder,
+        alreadyProcessed: false,
+      };
     });
+  } finally {
+    await session.endSession();
+  }
 
-    if (referral) {
-      console.log("REFERRAL BONUS PROCESSED:", referral._id.toString());
-    } else {
-      console.log("NO REFERRAL BONUS WAS PROCESSED FOR THIS ORDER.");
-    }
-  } catch (error) {
-    /*
-    =====================================================
-    IMPORTANT
-    =====================================================
-
-    Do not make a successful customer payment appear
-    failed because referral processing failed.
-
-    Log the error so it can be fixed/reprocessed.
-    =====================================================
-    */
-
-    console.error("REFERRAL BONUS PROCESSING FAILED:", error);
+  if (!result) {
+    throw new Error("Payment processing did not complete.");
   }
 
   /*
-  =====================================================
-  CLEAR CART
-  =====================================================
+  ================================================
+  POST-PAYMENT ACTIONS
+  ================================================
+
+  These run only after the transaction commits.
   */
 
-  await Cart.deleteMany({
-    user: order.user,
-  });
+  if (!result.alreadyProcessed) {
+    // Process referral bonus.
+    try {
+      const referral = await referralServices.processOrderReferral({
+        userId: result.order.user,
+        orderId: result.order._id,
+        orderAmount: result.order.totalPrice,
+      });
 
-  console.log("PAYMENT COMPLETED SUCCESSFULLY:", reference);
+      if (referral) {
+        console.log("REFERRAL BONUS PROCESSED:", referral._id.toString());
+      }
+    } catch (error) {
+      console.error("REFERRAL BONUS PROCESSING FAILED:", error);
+    }
 
-  console.log("CART CLEARED FOR USER:", order.user);
+    // Clear the customer's cart.
+    try {
+      await Cart.deleteMany({
+        user: result.order.user,
+      });
 
-  /*
-  =====================================================
-  RETURN
-  =====================================================
-  */
+      console.log("CART CLEARED FOR USER:", result.order.user.toString());
+    } catch (error) {
+      console.error("CART CLEARING FAILED:", error);
+    }
 
-  return {
-    order,
-    alreadyProcessed: false,
-  };
+    console.log("PAYMENT COMPLETED:", reference);
+  }
+
+  return result;
 };
 
 /*
@@ -180,6 +287,12 @@ GET ALL ORDERS
 */
 
 exports.getAllOrders = catchAsync(async (req, res, next) => {
+  if (!hasOrderReadPermission(req.user)) {
+    return next(
+      new AppError("You are not authorized to view all orders.", 403),
+    );
+  }
+
   const orders = await Order.find()
     .populate("user", "firstName lastName email")
     .populate("orderItems.product")
@@ -199,23 +312,22 @@ GET SINGLE ORDER
 */
 
 exports.getOrder = catchAsync(async (req, res, next) => {
+  if (!isValidObjectId(req.params.id)) {
+    return next(new AppError("Invalid order ID.", 400));
+  }
+
   const order = await Order.findById(req.params.id)
     .populate("user", "firstName lastName email")
     .populate("orderItems.product");
 
   if (!order) {
-    return next(new AppError("Order not found", 404));
+    return next(new AppError("Order not found.", 404));
   }
 
-  const isFullAdmin = ["superadmin", "admin"].includes(req.user.role);
+  const isOwner = isCustomerOwner(order, req.user);
+  const isAdmin = hasOrderReadPermission(req.user);
 
-  const isAuthorizedSubadmin =
-    req.user.role === "subadmin" &&
-    (req.user.permissions || []).includes("orders:read");
-
-  const isOwner = order.user && String(order.user._id) === String(req.user._id);
-
-  if (!isFullAdmin && !isAuthorizedSubadmin && !isOwner) {
+  if (!isOwner && !isAdmin) {
     return next(
       new AppError("You are not authorized to access this order.", 403),
     );
@@ -234,134 +346,100 @@ CREATE PAYSTACK CHECKOUT SESSION
 */
 
 exports.getCheckoutSession = catchAsync(async (req, res, next) => {
-  const userId = req.user._id;
+  if (req.user.role !== "user") {
+    return next(new AppError("Only customer accounts can place orders.", 403));
+  }
 
-  /*
-  =====================================================
-  GET CART
-  =====================================================
-  */
+  const userId = req.user._id;
+  const shippingAddress = req.body.shippingAddress;
+
+  if (
+    !shippingAddress ||
+    !shippingAddress.fullName ||
+    !shippingAddress.phone ||
+    !shippingAddress.state ||
+    !shippingAddress.city ||
+    !shippingAddress.address
+  ) {
+    return next(
+      new AppError("Please provide a complete shipping address.", 400),
+    );
+  }
+
+  if (!process.env.PAYSTACK_SECRET_KEY_TEST) {
+    return next(new AppError("Payment service is not configured.", 500));
+  }
 
   const cart = await Cart.findOne({
     user: userId,
   });
 
-  if (!cart || cart.items.length === 0) {
-    return next(new AppError("Cart is empty", 400));
+  if (!cart || !cart.items || cart.items.length === 0) {
+    return next(new AppError("Cart is empty.", 400));
   }
-
-  /*
-  =====================================================
-  PREPARE ORDER DATA
-  =====================================================
-  */
 
   const { orderItems, totalPrice } = await prepareOrderData(cart);
 
-  /*
-  =====================================================
-  PAYSTACK PAYLOAD
-  =====================================================
-  */
+  if (!Number.isFinite(Number(totalPrice)) || Number(totalPrice) <= 0) {
+    return next(new AppError("Invalid order total.", 400));
+  }
+
+  const amount = Math.round(Number(totalPrice) * 100);
 
   const payload = {
     email: req.user.email,
-
-    amount: Math.round(totalPrice * 100),
-
+    amount,
+    currency: PAYSTACK_CURRENCY,
     callback_url: `${process.env.FRONTEND_URL}/payment-success`,
-
     metadata: {
       userId: userId.toString(),
-
       orderItems,
-
-      shippingAddress: req.body.shippingAddress,
-
+      shippingAddress,
       totalPrice,
     },
   };
 
-  /*
-  =====================================================
-  INITIALIZE PAYSTACK
-  =====================================================
-  */
-
-  const response = await fetch(
-    "https://api.paystack.co/transaction/initialize",
-    {
-      method: "POST",
-
-      headers: {
-        "Content-Type": "application/json",
-
-        Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY_TEST}`,
-      },
-
-      body: JSON.stringify(payload),
+  const response = await fetch(`${PAYSTACK_BASE_URL}/transaction/initialize`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY_TEST}`,
     },
-  );
+    body: JSON.stringify(payload),
+  });
 
   const data = await response.json();
 
-  if (!response.ok || !data.status) {
+  if (!response.ok || !data.status || !data.data?.reference) {
     return next(
-      new AppError(
-        data.message || "Payment initialization failed",
-
-        500,
-      ),
+      new AppError(data.message || "Payment initialization failed.", 500),
     );
   }
 
-  /*
-  =====================================================
-  CREATE PENDING ORDER
-  =====================================================
-  */
-
-  await Order.create({
+  const order = await Order.create({
     user: userId,
-
     orderItems,
-
-    shippingAddress: req.body.shippingAddress,
-
+    shippingAddress,
     paymentMethod: "paystack",
-
     paymentStatus: "pending",
-
     orderStatus: "pending",
-
     itemsPrice: totalPrice,
-
     taxPrice: 0,
-
     shippingPrice: 0,
-
     totalPrice,
-
     paymentResult: {
       reference: data.data.reference,
+      amount,
     },
   });
 
-  /*
-  =====================================================
-  SEND PAYMENT URL
-  =====================================================
-  */
-
   res.status(200).json({
     status: "success",
-
     data: {
       authorizationUrl: data.data.authorization_url,
-
       accessCode: data.data.access_code,
-
       reference: data.data.reference,
+      orderId: order._id,
     },
   });
 });
@@ -375,96 +453,85 @@ PAYSTACK WEBHOOK
 exports.handlePayStackWebhook = async (req, res) => {
   try {
     const signature = req.headers["x-paystack-signature"];
-
-    /*
-    =====================================================
-    BODY MUST BE BUFFER
-    =====================================================
-    */
-
     const rawBody = req.body;
+    const secret = process.env.PAYSTACK_SECRET_KEY_TEST;
+
+    if (!secret) {
+      console.error("Paystack secret key is missing.");
+      return res.sendStatus(500);
+    }
 
     if (!Buffer.isBuffer(rawBody)) {
-      console.error("Paystack webhook body is not a Buffer");
-
+      console.error("Paystack webhook body is not a Buffer.");
       return res.sendStatus(400);
     }
 
-    /*
-    =====================================================
-    VERIFY SIGNATURE
-    =====================================================
-    */
-
-    const hash = crypto
-      .createHmac(
-        "sha512",
-
-        process.env.PAYSTACK_SECRET_KEY_TEST,
-      )
-      .update(rawBody)
-      .digest("hex");
-
-    if (hash !== signature) {
-      console.error("Invalid Paystack webhook signature");
-
+    if (typeof signature !== "string" || !/^[a-f0-9]{128}$/i.test(signature)) {
       return res.sendStatus(401);
     }
 
-    /*
-    =====================================================
-    PARSE EVENT
-    =====================================================
-    */
+    const expectedSignature = crypto
+      .createHmac("sha512", secret)
+      .update(rawBody)
+      .digest();
 
-    const event = JSON.parse(rawBody.toString());
+    const receivedSignature = Buffer.from(signature, "hex");
 
-    /*
-    =====================================================
-    SUCCESSFUL PAYMENT
-    =====================================================
-    */
+    if (
+      receivedSignature.length !== expectedSignature.length ||
+      !crypto.timingSafeEqual(expectedSignature, receivedSignature)
+    ) {
+      console.error("Invalid Paystack webhook signature.");
+      return res.sendStatus(401);
+    }
+
+    let event;
+
+    try {
+      event = JSON.parse(rawBody.toString("utf8"));
+    } catch {
+      return res.sendStatus(400);
+    }
 
     if (event.event === "charge.success") {
-      const reference = event.data.reference;
+      const paymentData = event.data;
 
-      await completeSuccessfulPayment(reference);
+      if (!paymentData?.reference) {
+        return res.sendStatus(400);
+      }
+
+      await completeSuccessfulPayment(paymentData.reference, paymentData);
 
       return res.sendStatus(200);
     }
-
-    /*
-    =====================================================
-    FAILED PAYMENT
-    =====================================================
-    */
 
     if (event.event === "charge.failed") {
-      const reference = event.data.reference;
+      const reference = event.data?.reference;
 
-      await Order.findOneAndUpdate(
-        {
-          "paymentResult.reference": reference,
-        },
-
-        {
-          paymentStatus: "failed",
-        },
-      );
+      if (reference) {
+        await Order.updateOne(
+          {
+            "paymentResult.reference": reference,
+            paymentStatus: "pending",
+          },
+          {
+            $set: {
+              paymentStatus: "failed",
+            },
+          },
+        );
+      }
 
       return res.sendStatus(200);
     }
 
+    // Other valid Paystack events do not need processing here.
     return res.sendStatus(200);
   } catch (error) {
-    console.error("Paystack webhook error:", error);
+    console.error("PAYSTACK WEBHOOK PROCESSING FAILED:", error);
 
-    /*
-    IMPORTANT:
-    Always respond to Paystack.
-    */
-
-    return res.sendStatus(200);
+    // Non-2xx allows Paystack to retry failed processing.
+    return res.sendStatus(500);
   }
 };
 
@@ -475,10 +542,14 @@ VERIFY PAYMENT
 */
 
 exports.verifyPayment = catchAsync(async (req, res, next) => {
-  const { reference } = req.query;
+  const reference = String(req.query.reference || "").trim();
 
   if (!reference) {
-    return next(new AppError("Payment reference missing", 400));
+    return next(new AppError("Payment reference missing.", 400));
+  }
+
+  if (reference.length > 200) {
+    return next(new AppError("Invalid payment reference.", 400));
   }
 
   const order = await Order.findOne({
@@ -489,27 +560,31 @@ exports.verifyPayment = catchAsync(async (req, res, next) => {
     return next(new AppError("Order not found.", 404));
   }
 
-  const isFullAdmin = ["superadmin", "admin"].includes(req.user.role);
+  const isOwner = isCustomerOwner(order, req.user);
+  const isAdmin = hasOrderReadPermission(req.user);
 
-  const isAuthorizedSubadmin =
-    req.user.role === "subadmin" &&
-    (req.user.permissions || []).includes("orders:read");
-
-  const isOwner = String(order.user) === String(req.user._id);
-
-  if (!isFullAdmin && !isAuthorizedSubadmin && !isOwner) {
+  if (!isOwner && !isAdmin) {
     return next(new AppError("You cannot verify another user's payment.", 403));
   }
 
-  /*
-    =====================================================
-    VERIFY WITH PAYSTACK
-    =====================================================
-    */
+  if (order.paymentStatus === "paid") {
+    return res.status(200).json({
+      status: "success",
+      data: {
+        reference,
+        status: "success",
+        paymentCompleted: true,
+        alreadyProcessed: true,
+      },
+    });
+  }
+
+  if (!process.env.PAYSTACK_SECRET_KEY_TEST) {
+    return next(new AppError("Payment service is not configured.", 500));
+  }
 
   const response = await fetch(
-    `https://api.paystack.co/transaction/verify/${reference}`,
-
+    `${PAYSTACK_BASE_URL}/transaction/verify/${encodeURIComponent(reference)}`,
     {
       headers: {
         Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY_TEST}`,
@@ -518,39 +593,29 @@ exports.verifyPayment = catchAsync(async (req, res, next) => {
   );
 
   const data = await response.json();
-  console.log("Paystack Verify Response");
 
-  console.log(data);
-
-  if (!response.ok || !data.status) {
-    return next(new AppError("Payment verification failed", 400));
+  if (!response.ok || !data.status || !data.data) {
+    return next(
+      new AppError(data.message || "Payment verification failed.", 400),
+    );
   }
 
-  /*
-    =====================================================
-    ONLY COMPLETE PAYMENT IF SUCCESSFUL
-    =====================================================
-    */
+  let paymentCompleted = false;
 
   if (data.data.status === "success") {
-    console.log("Completing order...");
-    await completeSuccessfulPayment(reference);
+    // Also checks reference, amount and currency.
+    await completeSuccessfulPayment(reference, data.data);
+    paymentCompleted = true;
   }
-  console.log("Order completed");
-
-  /*
-    =====================================================
-    RESPONSE
-    =====================================================
-    */
 
   res.status(200).json({
     status: "success",
-
     data: {
-      ...data.data,
-
-      paymentCompleted: data.data.status === "success",
+      reference,
+      status: data.data.status,
+      amount: data.data.amount,
+      currency: data.data.currency,
+      paymentCompleted,
     },
   });
 });
@@ -562,64 +627,51 @@ UPDATE ORDER STATUS
 */
 
 exports.updateOrderStatus = catchAsync(async (req, res, next) => {
-  const order = await Order.findById(req.params.id).populate(
-    "user",
-
-    "firstName lastName email",
-  );
-
-  if (!order) {
-    return next(new AppError("Order not found", 404));
+  if (!isValidObjectId(req.params.id)) {
+    return next(new AppError("Invalid order ID.", 400));
   }
 
   const newStatus = req.body.orderStatus;
 
-  if (!newStatus) {
-    return next(new AppError("Order status is required", 400));
+  if (!ORDER_STATUSES.includes(newStatus)) {
+    return next(
+      new AppError("Invalid order status. Please select a valid status.", 400),
+    );
   }
 
-  /*
-    =====================================================
-    UPDATE STATUS
-    =====================================================
-    */
+  const order = await Order.findById(req.params.id).populate(
+    "user",
+    "firstName lastName email",
+  );
+
+  if (!order) {
+    return next(new AppError("Order not found.", 404));
+  }
 
   order.orderStatus = newStatus;
 
-  /*
-    =====================================================
-    DELIVERED
-    =====================================================
-    */
-
   if (newStatus === "delivered") {
     order.isDelivered = true;
-
-    order.deliveredAt = Date.now();
-  }
-
-  /*
-    =====================================================
-    CANCELLED
-    =====================================================
-    */
-
-  if (newStatus === "cancelled") {
+    order.deliveredAt = new Date();
+  } else {
     order.isDelivered = false;
+    order.deliveredAt = undefined;
   }
 
   await order.save();
 
   /*
-    =====================================================
-    EMAIL DETAILS
-    =====================================================
-    */
+  ================================================
+  EMAIL DETAILS
+  ================================================
+  */
+
+  const customerName = order.user?.firstName || "Customer";
 
   let subject = "Order Status Updated";
 
   let message = `
-Hello ${order.user.firstName},
+Hello ${customerName},
 
 Your order status has been updated.
 
@@ -630,43 +682,29 @@ Current Status: ${newStatus}
 Thank you for shopping with us.
 `;
 
-  /*
-    =====================================================
-    PROCESSING
-    =====================================================
-    */
-
   if (newStatus === "processing") {
     subject = "Your Order is Being Processed";
 
     message = `
-Hello ${order.user.firstName},
+Hello ${customerName},
 
-Great news! 🎉
-
-We've started preparing your order.
+Great news! Your order is being prepared.
 
 Order ID: ${order._id}
 
 Current Status: Processing
 
-We'll notify you again once your order has been shipped.
+We'll notify you once your order has been shipped.
 
 Thank you for shopping with us.
 `;
   }
 
-  /*
-    =====================================================
-    SHIPPED
-    =====================================================
-    */
-
   if (newStatus === "shipped") {
     subject = "Your Order Has Been Shipped";
 
     message = `
-Hello ${order.user.firstName},
+Hello ${customerName},
 
 Your order has been shipped and is on its way.
 
@@ -680,17 +718,11 @@ Thank you for shopping with us.
 `;
   }
 
-  /*
-    =====================================================
-    DELIVERED
-    =====================================================
-    */
-
   if (newStatus === "delivered") {
     subject = "Order Delivered";
 
     message = `
-Hello ${order.user.firstName},
+Hello ${customerName},
 
 Your order has been delivered successfully.
 
@@ -698,21 +730,15 @@ Order ID: ${order._id}
 
 We hope you enjoy your purchase.
 
-Thank you for choosing our store. ❤️
+Thank you for choosing our store.
 `;
   }
-
-  /*
-    =====================================================
-    CANCELLED
-    =====================================================
-    */
 
   if (newStatus === "cancelled") {
     subject = "Order Cancelled";
 
     message = `
-Hello ${order.user.firstName},
+Hello ${customerName},
 
 Your order has been cancelled.
 
@@ -724,25 +750,17 @@ Thank you.
 `;
   }
 
-  /*
-    =====================================================
-    SEND EMAIL
-    =====================================================
-    */
-
-  try {
-    const email = new Email(order.user);
-
-    await email.send(subject, message);
-
-    console.log("Order status email sent");
-  } catch (error) {
-    console.error("Email sending failed:", error);
+  if (order.user?.email) {
+    try {
+      const email = new Email(order.user);
+      await email.send(subject, message);
+    } catch (error) {
+      console.error("ORDER STATUS EMAIL FAILED:", error);
+    }
   }
 
   res.status(200).json({
     status: "success",
-
     data: order,
   });
 });
@@ -754,16 +772,19 @@ DELETE ORDER
 */
 
 exports.deleteOrder = catchAsync(async (req, res, next) => {
+  if (!isValidObjectId(req.params.id)) {
+    return next(new AppError("Invalid order ID.", 400));
+  }
+
   const order = await Order.findByIdAndDelete(req.params.id);
 
   if (!order) {
-    return next(new AppError("Order not found", 404));
+    return next(new AppError("Order not found.", 404));
   }
 
   res.status(200).json({
     status: "success",
-
-    message: "Order deleted successfully",
+    message: "Order deleted successfully.",
   });
 });
 
@@ -774,6 +795,15 @@ GET MY ORDERS
 */
 
 exports.getMyOrders = catchAsync(async (req, res, next) => {
+  if (req.user.role !== "user") {
+    return next(
+      new AppError(
+        "Only customer accounts can access customer order history.",
+        403,
+      ),
+    );
+  }
+
   const orders = await Order.find({
     user: req.user._id,
   })
@@ -782,9 +812,7 @@ exports.getMyOrders = catchAsync(async (req, res, next) => {
 
   res.status(200).json({
     status: "success",
-
     results: orders.length,
-
     data: orders,
   });
 });

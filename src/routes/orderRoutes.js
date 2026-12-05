@@ -28,21 +28,21 @@ router.get(
   orderController.verifyPayment,
 );
 
-// ================================================
 // CUSTOMER CHECKOUT
-// ================================================
-
 router.post(
   "/checkout",
   authController.protect,
+  authController.restrictTo("user"),
   orderController.getCheckoutSession,
 );
 
-// ================================================
 // CUSTOMER ORDER HISTORY
-// ================================================
-
-router.get("/my-orders", authController.protect, orderController.getMyOrders);
+router.get(
+  "/my-orders",
+  authController.protect,
+  authController.restrictTo("user"),
+  orderController.getMyOrders,
+);
 
 // ================================================
 // ADMIN: GET ALL ORDERS

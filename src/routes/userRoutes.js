@@ -4,19 +4,31 @@ const router = express.Router();
 const userController = require("../controllers/userController");
 const authController = require("../controllers/authController");
 
-// ================================================
-// PUBLIC AUTHENTICATION ROUTES
-// ================================================
+/*
+=====================================================
+PUBLIC AUTHENTICATION ROUTES
+=====================================================
+*/
 
 router.post("/signup", authController.signup);
+
 router.post("/login", authController.login);
+
 router.post("/logout", authController.logout);
+
 router.post("/forgotPassword", authController.forgotPassword);
+
 router.patch("/resetPassword/:token", authController.resetPassword);
 
-// ================================================
-// AUTHENTICATED CUSTOMER ROUTES
-// ================================================
+/*
+=====================================================
+AUTHENTICATED ACCOUNT ROUTES
+=====================================================
+
+These routes are available to all authenticated roles.
+
+Each user can manage their own account only.
+*/
 
 router.get("/me", authController.protect, authController.getMe);
 
@@ -28,44 +40,69 @@ router.patch(
   userController.updatePassword,
 );
 
-// ================================================
-// CUSTOMER ADDRESS ROUTES
-// ================================================
+/*
+=====================================================
+CUSTOMER-ONLY ADDRESS ROUTES
+=====================================================
 
-router
-  .route("/addresses")
-  .get(authController.protect, userController.getMyAddresses)
-  .post(authController.protect, userController.addAddress);
+Admins, subadmins and vendors must never access
+customer delivery-address management.
+
+Only role "user" is allowed.
+*/
+
+router.get(
+  "/addresses",
+  authController.protect,
+  authController.restrictTo("user"),
+  userController.getMyAddresses,
+);
+
+router.post(
+  "/addresses",
+  authController.protect,
+  authController.restrictTo("user"),
+  userController.addAddress,
+);
 
 router.get(
   "/addresses/default",
   authController.protect,
+  authController.restrictTo("user"),
   userController.getDefaultAddress,
 );
 
 router.patch(
   "/addresses/:id/default",
   authController.protect,
+  authController.restrictTo("user"),
   userController.setDefaultAddress,
 );
 
 router.patch(
   "/addresses/:id",
   authController.protect,
+  authController.restrictTo("user"),
   userController.updateAddress,
 );
 
 router.delete(
   "/addresses/:id",
   authController.protect,
+  authController.restrictTo("user"),
   userController.deleteAddress,
 );
 
-// ================================================
-// ADMINISTRATIVE USER ROUTES
-// ================================================
+/*
+=====================================================
+ADMIN CUSTOMER MANAGEMENT
+=====================================================
+*/
 
-// List customers
+// View customers and vendors.
+// Admin and superadmin have full access.
+// Subadmin requires customers:read.
+
 router.get(
   "/",
   authController.protect,
@@ -73,7 +110,9 @@ router.get(
   userController.getUsers,
 );
 
-// Create a customer through the administrative interface
+// Create customer accounts.
+// Only full administrators.
+
 router.post(
   "/",
   authController.protect,
@@ -81,7 +120,8 @@ router.post(
   userController.createUser,
 );
 
-// Activate or deactivate a customer
+// Activate/deactivate customer accounts.
+
 router.patch(
   "/:id/toggle-status",
   authController.protect,
@@ -89,7 +129,8 @@ router.patch(
   userController.toggleUserStatus,
 );
 
-// Get one customer
+// View an individual customer.
+
 router.get(
   "/:id",
   authController.protect,
@@ -97,7 +138,8 @@ router.get(
   userController.getUser,
 );
 
-// Update a customer
+// Update customer information.
+
 router.patch(
   "/:id",
   authController.protect,
@@ -105,7 +147,9 @@ router.patch(
   userController.updateUser,
 );
 
-// Delete a customer
+// Delete customer accounts.
+// Only full administrators.
+
 router.delete(
   "/:id",
   authController.protect,
@@ -113,10 +157,19 @@ router.delete(
   userController.deleteUser,
 );
 
-// ================================================
-// CUSTOMER ORDER LOOKUP
-// Controller must verify ownership or admin permission.
-// ================================================
+/*
+=====================================================
+CUSTOMER ORDER LOOKUP
+=====================================================
+
+The controller must check:
+1. Full admin permissions.
+2. Subadmin orders:read permission.
+3. Customer accessing their own orders only.
+
+Do not add a generic restrictTo("user") here,
+because authorized administrators also need this endpoint.
+*/
 
 router.get(
   "/:id/orders",
