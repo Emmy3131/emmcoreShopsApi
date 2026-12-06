@@ -3,6 +3,7 @@ const AppError = require("../utils/appError");
 // ==========================
 // DEV ERROR
 // ==========================
+
 const sendErrorDev = (err, res) => {
   res.status(err.statusCode).json({
     status: err.status,
@@ -15,27 +16,27 @@ const sendErrorDev = (err, res) => {
 // ==========================
 // PROD ERROR
 // ==========================
+
 const sendErrorProd = (err, res) => {
-   
   if (err.isOperational) {
-    res.status(err.statusCode).json({
+    return res.status(err.statusCode).json({
       status: err.status,
       message: err.message,
-      errors: err
-    });
-  } else {
-    console.error("ERROR", err);
-
-    res.status(500).json({
-      status: "error",
-      message: "Something went wrong!",
+      errors: err,
     });
   }
+
+  console.error("ERROR", err);
+
+  return res.status(500).json({
+    status: "error",
+    message: "Something went wrong!",
+  });
 };
 
-
-// DB ERROR HANDLERS
-
+// ==========================
+// DATABASE ERROR HANDLERS
+// ==========================
 
 // Invalid ID
 const handleCastErrorDB = (err) => {
@@ -46,55 +47,88 @@ const handleCastErrorDB = (err) => {
 // Duplicate fields
 const handleDuplicateFieldsDB = (err) => {
   const value = Object.values(err.keyValue)[0];
+
   const message = `Duplicate field value: ${value}. Please use another value`;
+
   return new AppError(message, 400);
 };
 
 // Validation error
 const handleValidationErrorDB = (err) => {
-    console.log(err)
-//   const errors = Object.values(err.errors).map((el) => el.message);
-//   const message = `Invalid input data. ${errors.join(". ")}`;
-const errors = Object.values(err.errors).reduce((acc, el) => {
+  const errors = Object.values(err.errors).reduce((acc, el) => {
     acc[el.path] = el.message;
     return acc;
-}, {});
+  }, {});
 
-  return new AppError('Invalid input data.', 400, errors);
+  return new AppError("Invalid input data.", 400, errors);
 };
 
-const handleJWTError = ()=> new AppError("Invalid token. Please log in again", 401, '')
-const handleExpireJWT = ()=> new AppError("Token expired! Please log in again.", 401, '')
+// ==========================
+// JWT ERROR HANDLERS
+// ==========================
 
+const handleJWTError = () =>
+  new AppError(
+    "Your session is invalid. Please log in again to continue.",
+    401,
+  );
 
+const handleExpireJWT = () =>
+  new AppError(
+    "Your session has expired. Please log in again to continue.",
+    401,
+  );
+
+// ==========================
 // GLOBAL ERROR HANDLER
+// ==========================
 
 module.exports = (err, req, res, next) => {
-   // console.log('LIVE ERROR!!',err)
   // Default values
   err.statusCode = err.statusCode || 500;
   err.status = err.status || "error";
 
+  let error = err;
+
+  // ==========================
+  // HANDLE JWT ERRORS
+  // IN BOTH DEVELOPMENT AND PRODUCTION
+  // ==========================
+
+  if (err.name === "TokenExpiredError") {
+    error = handleExpireJWT();
+  } else if (err.name === "JsonWebTokenError") {
+    error = handleJWTError();
+  }
+
+  // ==========================
   // DEVELOPMENT
+  // ==========================
+
   if (process.env.NODE_ENV === "development") {
-    sendErrorDev(err, res);
+    return sendErrorDev(error, res);
   }
 
+  // ==========================
   // PRODUCTION
-  else if (process.env.NODE_ENV === "production") {
-    let error = err ;
-    // error.message = err.message;
+  // ==========================
 
-    // // Handle specific errors
-    if (err.name === "CastError") error = handleCastErrorDB(err);
+  if (process.env.NODE_ENV === "production") {
+    if (err.name === "CastError") {
+      error = handleCastErrorDB(err);
+    }
 
-    if (err.code === 11000) error = handleDuplicateFieldsDB(err);
-    if(err.name === 'JsonWebTokenError')error =  handleJWTError()
-    if(err.name === 'TokenExpiredError') error = handleExpireJWT()
+    if (err.code === 11000) {
+      error = handleDuplicateFieldsDB(err);
+    }
 
-    if (err.name === "ValidationError")
+    if (err.name === "ValidationError") {
       error = handleValidationErrorDB(err);
+    }
 
-    sendErrorProd(error, res);
+    return sendErrorProd(error, res);
   }
+
+  // Fallback for other environments
+  return sendErrorProd(error, res);
 };
