@@ -33,22 +33,16 @@ Arguments are (user, statusCode, res).
 const createSendToken = (user, statusCode, res) => {
   const token = signToken(user._id);
 
-  const cookieDays = Number(
-    process.env.JWT_COOKIE_EXPIRES_IN || 90
-  );
+  const cookieDays = Number(process.env.JWT_COOKIE_EXPIRES_IN || 90);
 
   if (!Number.isFinite(cookieDays) || cookieDays <= 0) {
-    throw new Error(
-      "JWT_COOKIE_EXPIRES_IN must be a positive number of days."
-    );
+    throw new Error("JWT_COOKIE_EXPIRES_IN must be a positive number of days.");
   }
 
   const isProduction = process.env.NODE_ENV === "production";
 
   const cookieOptions = {
-    expires: new Date(
-      Date.now() + cookieDays * 24 * 60 * 60 * 1000
-    ),
+    expires: new Date(Date.now() + cookieDays * 24 * 60 * 60 * 1000),
     httpOnly: true,
     secure: isProduction,
     sameSite: isProduction ? "none" : "lax",
@@ -117,9 +111,7 @@ exports.signup = catchAsync(async (req, res, next) => {
   const missingFields = Object.entries(requiredFields)
     .filter(
       ([, value]) =>
-        value === undefined ||
-        value === null ||
-        String(value).trim() === ""
+        value === undefined || value === null || String(value).trim() === "",
     )
     .map(([field]) => field);
 
@@ -127,8 +119,8 @@ exports.signup = catchAsync(async (req, res, next) => {
     return next(
       new AppError(
         `Missing required fields: ${missingFields.join(", ")}.`,
-        400
-      )
+        400,
+      ),
     );
   }
 
@@ -143,13 +135,22 @@ exports.signup = catchAsync(async (req, res, next) => {
   // Validate password.
   if (password !== passwordConfirm) {
     return next(
-      new AppError("Password and password confirmation do not match.", 400)
+      new AppError("Password and password confirmation do not match.", 400),
     );
   }
 
-  if (password.length < 8) {
+  if (
+    password.length < 8 ||
+    !/[A-Z]/.test(password) ||
+    !/[a-z]/.test(password) ||
+    !/[0-9]/.test(password) ||
+    !/[^A-Za-z0-9]/.test(password)
+  ) {
     return next(
-      new AppError("Password must contain at least 8 characters.", 400)
+      new AppError(
+        "Password must contain at least 8 characters, including an uppercase letter, a lowercase letter, a number, and a special character.",
+        400,
+      ),
     );
   }
 
@@ -164,7 +165,7 @@ exports.signup = catchAsync(async (req, res, next) => {
       validatedDateOfBirth >= new Date()
     ) {
       return next(
-        new AppError("Please provide a valid date of birth in the past.", 400)
+        new AppError("Please provide a valid date of birth in the past.", 400),
       );
     }
   }
@@ -178,29 +179,24 @@ exports.signup = catchAsync(async (req, res, next) => {
     const allowedGenders = ["male", "female", "other"];
 
     if (!allowedGenders.includes(validatedGender)) {
-      return next(
-        new AppError("Please provide a valid gender.", 400)
-      );
+      return next(new AppError("Please provide a valid gender.", 400));
     }
   }
 
   // Check for existing email or phone number.
   const existingUser = await User.findOne({
-    $or: [
-      { email: normalizedEmail },
-      { phone: normalizedPhone },
-    ],
+    $or: [{ email: normalizedEmail }, { phone: normalizedPhone }],
   });
 
   if (existingUser) {
     if (existingUser.email === normalizedEmail) {
       return next(
-        new AppError("An account with this email already exists.", 409)
+        new AppError("An account with this email already exists.", 409),
       );
     }
 
     return next(
-      new AppError("An account with this phone number already exists.", 409)
+      new AppError("An account with this phone number already exists.", 409),
     );
   }
 
@@ -244,7 +240,6 @@ exports.signup = catchAsync(async (req, res, next) => {
   return createSendToken(user, 201, res);
 });
 
-
 /*
 =====================================================
 LOGIN
@@ -255,9 +250,7 @@ exports.login = catchAsync(async (req, res, next) => {
   const { email, password } = req.body;
 
   if (!email || !password) {
-    return next(
-      new AppError("Please provide your email and password.", 400)
-    );
+    return next(new AppError("Please provide your email and password.", 400));
   }
 
   // Password is select:false in UserModel, so explicitly select it.
@@ -271,7 +264,7 @@ exports.login = catchAsync(async (req, res, next) => {
 
   if (user.status === "inactive") {
     return next(
-      new AppError("This account is inactive. Please contact support.", 403)
+      new AppError("This account is inactive. Please contact support.", 403),
     );
   }
 
@@ -317,9 +310,7 @@ exports.forgotPassword = catchAsync(async (req, res, next) => {
   });
 
   if (!user) {
-    return next(
-      new AppError("There is no user with that email address.", 404)
-    );
+    return next(new AppError("There is no user with that email address.", 404));
   }
 
   const resetToken = user.createPasswordResetToken();
@@ -335,12 +326,11 @@ exports.forgotPassword = catchAsync(async (req, res, next) => {
     await user.save({ validateBeforeSave: false });
 
     return next(
-      new AppError("FRONTEND_URL is not configured on the server.", 500)
+      new AppError("FRONTEND_URL is not configured on the server.", 500),
     );
   }
 
-  const resetURL =
-    `${frontendUrl.replace(/\/$/, "")}/reset-password/${resetToken}`;
+  const resetURL = `${frontendUrl.replace(/\/$/, "")}/reset-password/${resetToken}`;
 
   try {
     await new Email(user, resetURL).sendPasswordReset();
@@ -358,8 +348,8 @@ exports.forgotPassword = catchAsync(async (req, res, next) => {
     return next(
       new AppError(
         "There was an error sending the password reset email. Please try again later.",
-        500
-      )
+        500,
+      ),
     );
   }
 });
@@ -376,7 +366,7 @@ exports.resetPassword = catchAsync(async (req, res, next) => {
 
   if (!password || !passwordConfirm) {
     return next(
-      new AppError("Please provide password and passwordConfirm.", 400)
+      new AppError("Please provide password and passwordConfirm.", 400),
     );
   }
 
@@ -384,16 +374,22 @@ exports.resetPassword = catchAsync(async (req, res, next) => {
     return next(new AppError("Passwords do not match.", 400));
   }
 
-  if (password.length < 8) {
+  if (
+    password.length < 8 ||
+    !/[A-Z]/.test(password) ||
+    !/[a-z]/.test(password) ||
+    !/[0-9]/.test(password) ||
+    !/[^A-Za-z0-9]/.test(password)
+  ) {
     return next(
-      new AppError("Password must contain at least 8 characters.", 400)
+      new AppError(
+        "Password must contain at least 8 characters, including an uppercase letter, a lowercase letter, a number, and a special character.",
+        400,
+      ),
     );
   }
 
-  const hashedToken = crypto
-    .createHash("sha256")
-    .update(token)
-    .digest("hex");
+  const hashedToken = crypto.createHash("sha256").update(token).digest("hex");
 
   const user = await User.findOne({
     passwordResetToken: hashedToken,
@@ -402,7 +398,7 @@ exports.resetPassword = catchAsync(async (req, res, next) => {
 
   if (!user) {
     return next(
-      new AppError("The password reset token is invalid or has expired.", 400)
+      new AppError("The password reset token is invalid or has expired.", 400),
     );
   }
 
@@ -442,42 +438,28 @@ exports.protect = catchAsync(async (req, res, next) => {
 
   if (!token) {
     return next(
-      new AppError(
-        "You are not logged in. Please log in to gain access.",
-        401
-      )
+      new AppError("You are not logged in. Please log in to gain access.", 401),
     );
   }
 
-  const decoded = await promisify(jwt.verify)(
-    token,
-    process.env.JWT_SECRET
-  );
+  const decoded = await promisify(jwt.verify)(token, process.env.JWT_SECRET);
 
   const currentUser = await User.findById(decoded.id);
 
   if (!currentUser) {
     return next(
-      new AppError(
-        "The user belonging to this token no longer exists.",
-        401
-      )
+      new AppError("The user belonging to this token no longer exists.", 401),
     );
   }
 
   if (currentUser.changedPasswordAfter(decoded.iat)) {
     return next(
-      new AppError(
-        "Your password has changed. Please log in again.",
-        401
-      )
+      new AppError("Your password has changed. Please log in again.", 401),
     );
   }
 
   if (currentUser.status === "inactive") {
-    return next(
-      new AppError("This account is inactive.", 403)
-    );
+    return next(new AppError("This account is inactive.", 403));
   }
 
   req.user = currentUser;
@@ -496,15 +478,14 @@ exports.restrictTo = (...roles) => {
       return next(
         new AppError(
           "You do not have permission to perform this operation.",
-          403
-        )
+          403,
+        ),
       );
     }
 
     next();
   };
 };
-
 
 /*
 =====================================================
@@ -517,15 +498,11 @@ PERMISSION-BASED AUTHORIZATION
 exports.restrictToPermission = (...requiredPermissions) => {
   return (req, res, next) => {
     if (!req.user) {
-      return next(
-        new AppError("You must be logged in.", 401)
-      );
+      return next(new AppError("You must be logged in.", 401));
     }
 
     // Full administrative access.
-    if (
-      ["superadmin", "admin"].includes(req.user.role)
-    ) {
+    if (["superadmin", "admin"].includes(req.user.role)) {
       return next();
     }
 
@@ -534,30 +511,29 @@ exports.restrictToPermission = (...requiredPermissions) => {
       return next(
         new AppError(
           "You do not have permission to perform this operation.",
-          403
-        )
+          403,
+        ),
       );
     }
 
     const userPermissions = req.user.permissions || [];
 
-    const hasPermission = requiredPermissions.some(
-      (permission) => userPermissions.includes(permission)
+    const hasPermission = requiredPermissions.some((permission) =>
+      userPermissions.includes(permission),
     );
 
     if (!hasPermission) {
       return next(
         new AppError(
           "Your Assistant Admin account does not have permission to perform this operation.",
-          403
-        )
+          403,
+        ),
       );
     }
 
     next();
   };
 };
-
 
 /*
 =====================================================

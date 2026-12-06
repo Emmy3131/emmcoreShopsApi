@@ -1,3 +1,4 @@
+
 const mongoose = require("mongoose");
 const bcrypt = require("bcryptjs");
 const validator = require("validator");
@@ -23,6 +24,22 @@ const ASSISTANT_ADMIN_PROFILES = [
   "custom",
 ];
 
+// Strong password validation.
+const validateStrongPassword = (password) => {
+  if (typeof password !== "string") return false;
+
+  return (
+    password.length >= 8 &&
+    /[A-Z]/.test(password) && // Uppercase
+    /[a-z]/.test(password) && // Lowercase
+    /[0-9]/.test(password) && // Number
+    /[^A-Za-z0-9]/.test(password) // Special character
+  );
+};
+
+const PASSWORD_ERROR =
+  "Password must contain at least 8 characters, one uppercase letter, one lowercase letter, one number, and one special character.";
+
 const userSchema = new mongoose.Schema(
   {
     firstName: {
@@ -46,7 +63,6 @@ const userSchema = new mongoose.Schema(
       default: "user",
     },
 
-    // Assistant Admin permissions.
     permissions: {
       type: [
         {
@@ -60,7 +76,6 @@ const userSchema = new mongoose.Schema(
       default: [],
     },
 
-    // Identifies the Assistant Admin's assigned profile.
     staffProfile: {
       type: String,
       enum: {
@@ -69,7 +84,6 @@ const userSchema = new mongoose.Schema(
       },
     },
 
-    // Each Assistant Admin must occupy slot 1, 2, or 3.
     staffSlot: {
       type: Number,
       enum: {
@@ -107,7 +121,11 @@ const userSchema = new mongoose.Schema(
     password: {
       type: String,
       required: [true, "Password is required"],
-      minlength: [8, "Password must be at least 8 characters long"],
+      minlength: [8, PASSWORD_ERROR],
+      validate: {
+        validator: validateStrongPassword,
+        message: PASSWORD_ERROR,
+      },
       select: false,
     },
 
@@ -251,7 +269,6 @@ const userSchema = new mongoose.Schema(
 );
 
 // Prevent two Assistant Admins from occupying the same slot.
-// Only documents with role "subadmin" are included.
 userSchema.index(
   { staffSlot: 1 },
   {
@@ -263,7 +280,7 @@ userSchema.index(
   },
 );
 
-// Generate a referral code for new users.
+// Generate referral code for new users.
 userSchema.pre("save", function () {
   if (!this.referralCode) {
     this.referralCode =
@@ -274,6 +291,11 @@ userSchema.pre("save", function () {
 // Hash password only when it changes.
 userSchema.pre("save", async function () {
   if (!this.isModified("password")) return;
+
+  // Extra protection before hashing.
+  if (!validateStrongPassword(this.password)) {
+    throw new Error(PASSWORD_ERROR);
+  }
 
   this.password = await bcrypt.hash(this.password, 12);
 
@@ -296,7 +318,9 @@ userSchema.methods.correctPassword = async function (
 userSchema.methods.changedPasswordAfter = function (JWTTimestamp) {
   if (!this.passwordChangedAt) return false;
 
-  const changedTimestamp = Math.floor(this.passwordChangedAt.getTime() / 1000);
+  const changedTimestamp = Math.floor(
+    this.passwordChangedAt.getTime() / 1000,
+  );
 
   return JWTTimestamp < changedTimestamp;
 };

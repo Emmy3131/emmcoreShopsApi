@@ -165,10 +165,17 @@ exports.createUser = async (req, res, next) => {
       });
     }
 
-    if (password.length < 8) {
+    if (
+      password.length < 8 ||
+      !/[A-Z]/.test(password) ||
+      !/[a-z]/.test(password) ||
+      !/[0-9]/.test(password) ||
+      !/[^A-Za-z0-9]/.test(password)
+    ) {
       return res.status(400).json({
         status: "fail",
-        message: "Password must contain at least 8 characters.",
+        message:
+          "Password must contain at least 8 characters, including an uppercase letter, a lowercase letter, a number, and a special character.",
       });
     }
 
@@ -893,9 +900,18 @@ exports.updatePassword = async (req, res, next) => {
       return next(new AppError("Passwords do not match.", 400));
     }
 
-    if (password.length < 8) {
+    if (
+      password.length < 8 ||
+      !/[A-Z]/.test(password) ||
+      !/[a-z]/.test(password) ||
+      !/[0-9]/.test(password) ||
+      !/[^A-Za-z0-9]/.test(password)
+    ) {
       return next(
-        new AppError("Password must contain at least 8 characters.", 400),
+        new AppError(
+          "Password must contain at least 8 characters, including an uppercase letter, a lowercase letter, a number, and a special character.",
+          400,
+        ),
       );
     }
 

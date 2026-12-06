@@ -1,4 +1,3 @@
-
 const mongoose = require("mongoose");
 const User = require("../models/UserModel");
 const AppError = require("../utils/appError");
@@ -65,11 +64,15 @@ const handleDuplicateError = (error, next) => {
     const field = Object.keys(error.keyPattern || {})[0];
 
     if (field === "email") {
-      return next(new AppError("This email address is already registered.", 409));
+      return next(
+        new AppError("This email address is already registered.", 409),
+      );
     }
 
     if (field === "phone") {
-      return next(new AppError("This phone number is already registered.", 409));
+      return next(
+        new AppError("This phone number is already registered.", 409),
+      );
     }
 
     return next(
@@ -118,9 +121,21 @@ exports.createAdmin = catchAsync(async (req, res, next) => {
     return next(new AppError("Passwords do not match.", 400));
   }
 
-  if (password.length < 8) {
+  // Enforce strong password requirements.
+  const isStrongPassword =
+    typeof password === "string" &&
+    password.length >= 8 &&
+    /[A-Z]/.test(password) &&
+    /[a-z]/.test(password) &&
+    /[0-9]/.test(password) &&
+    /[^A-Za-z0-9]/.test(password);
+
+  if (!isStrongPassword) {
     return next(
-      new AppError("Password must be at least 8 characters long.", 400),
+      new AppError(
+        "Password must contain at least 8 characters, one uppercase letter, one lowercase letter, one number, and one special character.",
+        400,
+      ),
     );
   }
 
@@ -224,8 +239,7 @@ exports.updateAdmin = catchAsync(async (req, res, next) => {
   const allowedFields = {
     firstName,
     lastName,
-    email:
-      typeof email === "string" ? email.trim().toLowerCase() : email,
+    email: typeof email === "string" ? email.trim().toLowerCase() : email,
     phone,
     country,
     address,

@@ -148,9 +148,34 @@ exports.createStaff = catchAsync(async (req, res, next) => {
     return next(new AppError("Passwords do not match.", 400));
   }
 
-  if (password.length < 8) {
+  if (
+    password.length < 8 ||
+    !/[A-Z]/.test(password) ||
+    !/[a-z]/.test(password) ||
+    !/[0-9]/.test(password) ||
+    !/[^A-Za-z0-9]/.test(password)
+  ) {
     return next(
-      new AppError("Password must be at least 8 characters long.", 400),
+      new AppError(
+        "Password must contain at least 8 characters, including an uppercase letter, a lowercase letter, a number, and a special character.",
+        400,
+      ),
+    );
+  }
+
+  const normalizedEmail = String(email).trim().toLowerCase();
+  const normalizedPhone = String(phone).trim();
+
+  const existingStaffAccount = await User.findOne({
+    $or: [{ email: normalizedEmail }, { phone: normalizedPhone }],
+  });
+
+  if (existingStaffAccount) {
+    return next(
+      new AppError(
+        "An account with this email or phone number already exists.",
+        409,
+      ),
     );
   }
 
@@ -206,10 +231,10 @@ exports.createStaff = catchAsync(async (req, res, next) => {
     const staff = await User.create({
       firstName,
       lastName,
-      email,
+      email: normalizedEmail,
+      phone: normalizedPhone,
       password,
       passwordConfirm,
-      phone,
       country,
       address,
       dateOfBirth: parsedDate,
