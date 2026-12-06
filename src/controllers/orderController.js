@@ -11,6 +11,8 @@ const prepareOrderData = require("../utils/prepareOrderData");
 const Email = require("../utils/email");
 const referralServices = require("../services/ReferralServices");
 
+const DeliveryZone = require("../models/DeliveryZoneModel");
+
 const PAYSTACK_BASE_URL = "https://api.paystack.co";
 const PAYSTACK_CURRENCY = "NGN";
 
@@ -427,6 +429,12 @@ CREATE PAYSTACK CHECKOUT SESSION
 =====================================================
 */
 
+/*
+=====================================================
+CREATE PAYSTACK CHECKOUT SESSION
+=====================================================
+*/
+
 exports.getCheckoutSession = catchAsync(async (req, res, next) => {
   if (req.user?.role !== "user") {
     return next(new AppError("Only customer accounts can place orders.", 403));
@@ -439,7 +447,7 @@ exports.getCheckoutSession = catchAsync(async (req, res, next) => {
     return next(new AppError("Please provide a shipping address.", 400));
   }
 
-  // Explicitly accept only supported shipping fields.
+  // Only accept Nigerian delivery addresses.
   const shippingAddress = {
     fullName: String(submittedAddress.fullName || "").trim(),
     phone: String(submittedAddress.phone || "").trim(),
@@ -462,6 +470,72 @@ exports.getCheckoutSession = catchAsync(async (req, res, next) => {
     );
   }
 
+  if (shippingAddress.country.toLowerCase() !== "nigeria") {
+    return next(
+      new AppError("Delivery is currently available within Nigeria only.", 400),
+    );
+  }
+
+  /*
+  ================================================
+  1. FIND DELIVERY FEE FOR CUSTOMER'S STATE
+  ================================================
+  */
+
+  // Normalize the submitted state to the exact state name in the model.
+  const validStates = DeliveryZone.schema.path("state").enumValues;
+
+  const normalizedState = validStates.find(
+    (state) =>
+      state.toLowerCase() ===
+      String(shippingAddress.state || "")
+        .trim()
+        .toLowerCase(),
+  );
+
+  if (!normalizedState) {
+    return next(new AppError("Please select a valid Nigerian state.", 400));
+  }
+
+  // Save the canonical state name in the shipping address.
+  shippingAddress.state = normalizedState;
+
+  // Find an active delivery zone for the selected state.
+  const deliveryZone = await DeliveryZone.findOne({
+    state: normalizedState,
+    isActive: true,
+  });
+
+  if (!deliveryZone) {
+    return next(
+      new AppError(
+        `Delivery is not currently available in ${normalizedState}. Please contact support.`,
+        400,
+      ),
+    );
+  }
+
+  if (!deliveryZone) {
+    return next(
+      new AppError(
+        "Delivery is currently unavailable in the selected state.",
+        400,
+      ),
+    );
+  }
+
+  const shippingPrice = Number(deliveryZone.fee);
+
+  if (!Number.isFinite(shippingPrice) || shippingPrice < 0) {
+    return next(new AppError("Invalid delivery fee configuration.", 500));
+  }
+
+  /*
+  ================================================
+  2. CHECK PAYMENT CONFIGURATION
+  ================================================
+  */
+
   const secret = getPaystackSecret();
 
   if (!secret) {
@@ -472,6 +546,12 @@ exports.getCheckoutSession = catchAsync(async (req, res, next) => {
     return next(new AppError("Frontend callback URL is not configured.", 500));
   }
 
+  /*
+  ================================================
+  3. GET CUSTOMER CART
+  ================================================
+  */
+
   const cart = await Cart.findOne({
     user: userId,
   });
@@ -480,22 +560,46 @@ exports.getCheckoutSession = catchAsync(async (req, res, next) => {
     return next(new AppError("Cart is empty.", 400));
   }
 
+  /*
+  ================================================
+  4. CALCULATE PRODUCT SUBTOTAL
+  ================================================
+  */
+
   const { orderItems, totalPrice } = await prepareOrderData(cart);
+
+  const itemsPrice = Number(totalPrice);
 
   if (
     !Array.isArray(orderItems) ||
     orderItems.length === 0 ||
-    !Number.isFinite(Number(totalPrice)) ||
-    Number(totalPrice) <= 0
+    !Number.isFinite(itemsPrice) ||
+    itemsPrice <= 0
   ) {
     return next(new AppError("Invalid order items or order total.", 400));
   }
 
-  const amount = Math.round(Number(totalPrice) * 100);
+  /*
+  ================================================
+  5. CALCULATE FINAL ORDER TOTAL
+  ================================================
+  */
+
+  const taxPrice = 0;
+
+  const finalTotal = itemsPrice + taxPrice + shippingPrice;
+
+  const amount = Math.round(finalTotal * 100);
 
   if (!Number.isSafeInteger(amount) || amount <= 0) {
     return next(new AppError("Invalid payment amount.", 400));
   }
+
+  /*
+  ================================================
+  6. INITIALIZE PAYSTACK
+  ================================================
+  */
 
   const payload = {
     email: req.user.email,
@@ -508,7 +612,12 @@ exports.getCheckoutSession = catchAsync(async (req, res, next) => {
       userId: userId.toString(),
       orderItems,
       shippingAddress,
-      totalPrice: Number(totalPrice),
+      itemsPrice,
+      shippingPrice,
+      taxPrice,
+      totalPrice: finalTotal,
+      deliveryState: deliveryZone.state,
+      estimatedDeliveryDays: deliveryZone.estimatedDays,
     },
   };
 
@@ -536,25 +645,54 @@ exports.getCheckoutSession = catchAsync(async (req, res, next) => {
     );
   }
 
-  const order = await Order.create({
-    user: userId,
-    orderItems,
-    shippingAddress,
+  /*
+  ================================================
+  7. CREATE ORDER
+  ================================================
+  */
 
-    paymentMethod: "paystack",
-    paymentStatus: "pending",
-    orderStatus: "pending",
+  let order;
 
-    itemsPrice: Number(totalPrice),
-    taxPrice: 0,
-    shippingPrice: 0,
-    totalPrice: Number(totalPrice),
+  try {
+    order = await Order.create({
+      user: userId,
+      orderItems,
+      shippingAddress,
 
-    paymentResult: {
-      reference: data.data.reference,
-      amount,
-    },
-  });
+      paymentMethod: "paystack",
+      paymentStatus: "pending",
+      orderStatus: "pending",
+
+      itemsPrice,
+      taxPrice,
+      shippingPrice,
+      totalPrice: finalTotal,
+
+      paymentResult: {
+        reference: data.data.reference,
+        amount,
+      },
+    });
+  } catch (error) {
+    // Prevent an orphaned Paystack transaction from remaining payable.
+    console.error(
+      "ORDER CREATION FAILED AFTER PAYSTACK INITIALIZATION:",
+      error,
+    );
+
+    return next(
+      new AppError(
+        "Unable to create your order. Please contact support before attempting another payment.",
+        500,
+      ),
+    );
+  }
+
+  /*
+  ================================================
+  8. RETURN CHECKOUT DETAILS
+  ================================================
+  */
 
   res.status(200).json({
     status: "success",
@@ -564,6 +702,16 @@ exports.getCheckoutSession = catchAsync(async (req, res, next) => {
       accessCode: data.data.access_code,
       reference: data.data.reference,
       orderId: order._id,
+
+      itemsPrice,
+      shippingPrice,
+      taxPrice,
+      totalPrice: finalTotal,
+
+      delivery: {
+        state: deliveryZone.state,
+        estimatedDays: deliveryZone.estimatedDays,
+      },
     },
   });
 });

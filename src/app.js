@@ -24,6 +24,7 @@ const referralRoutes = require("./routes/referralRoutes");
 const walletRoutes = require("./routes/walletRoutes");
 const withdrawalRoutes = require("./routes/withdrawalRoutes");
 const adminReferralRoutes = require("./routes/adminRoutes");
+const deliveryRoutes = require("./routes/deliveryRoutes");
 
 const staffRoutes = require("./routes/staffsRoutes");
 const superAdminRoutes = require("./routes/superAdminRoutes");
@@ -183,6 +184,8 @@ app.use("/api/v1/wishlist", wishListRoutes);
 app.use("/api/v1/withdrawal", withdrawalRoutes);
 
 app.use("/api/v1/admin", adminReferralRoutes);
+
+app.use("/api/v1/delivery", deliveryRoutes);
 
 
 app.use("/api/v1/staff", staffRoutes);
