@@ -1,103 +1,65 @@
 const mongoose = require("mongoose");
 
-
 const referralSchema = new mongoose.Schema(
   {
-
-    // User who shared the referral link
     referrer: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       required: true,
+      immutable: true,
     },
 
-
-    // User who registered using the link
     referredUser: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       required: true,
+      immutable: true,
     },
 
-
-    // Referral code used
     referralCode: {
       type: String,
       required: true,
+      trim: true,
+      uppercase: true,
+      immutable: true,
     },
 
-
-    /*
-      pending:
-      User registered but has not completed requirement
-
-      qualified:
-      User completed first order
-
-      rewarded:
-      Referrer already received bonus
-
-      cancelled:
-      Referral invalid
-    */
     status: {
       type: String,
-      enum: [
-        "pending",
-        "qualified",
-        "rewarded",
-        "cancelled",
-      ],
+      enum: ["pending", "qualified", "rewarded", "cancelled"],
       default: "pending",
     },
 
-
-    // Amount earned by referrer
     rewardAmount: {
       type: Number,
+      required: true,
       default: 5000,
+      min: 0,
     },
 
-
-    // Order that qualified this referral
     qualifyingOrder: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Order",
+      default: null,
     },
-
 
     rewardedAt: {
       type: Date,
+      default: null,
     },
-
-
-    createdAt: {
-      type: Date,
-      default: Date.now,
-    },
-
   },
-
   {
     timestamps: true,
-  }
-);
-
-
-// Prevent duplicate referral records
-referralSchema.index(
-  {
-    referrer: 1,
-    referredUser: 1,
   },
-  {
-    unique: true,
-  }
 );
 
+// Each customer can only be referred once.
+referralSchema.index({ referredUser: 1 }, { unique: true });
 
+// Retrieve referrals belonging to a referrer.
+referralSchema.index({ referrer: 1, createdAt: -1 });
 
-module.exports = mongoose.model(
-  "Referral",
-  referralSchema
-);
+// Find referrals associated with a qualifying order.
+referralSchema.index({ qualifyingOrder: 1 });
+
+module.exports = mongoose.model("Referral", referralSchema);

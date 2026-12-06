@@ -1,45 +1,60 @@
+
 const express = require("express");
 const router = express.Router();
 
 const PageController = require("../controllers/pageController");
 const authController = require("../controllers/authController");
 
-/* ================= ADMIN CREATE PAGE ================= */
-router
-  .route("/")
-  .post(
-    authController.protect,
-    authController.restrictTo("admin"),
-    PageController.createPage,
-  )
-  .get(PageController.getPages);
+/*
+=====================================================
+ADMIN ACCESS
+=====================================================
+*/
 
-/* ================= PUBLIC PUBLISHED PAGES ================= */
+const protectAdmin = [
+  authController.protect,
+  authController.restrictTo("admin", "superadmin"),
+];
+
+/*
+=====================================================
+PUBLIC CMS ROUTES
+=====================================================
+*/
+
+// Get published pages
 router.get("/published", PageController.getPublishedPages);
 
-/* ================= GET PAGE BY SLUG (FRONTEND) ================= */
+// Get a published page by slug
 router.get("/slug/:slug", PageController.getPageBySlug);
 
-/* ================= GET / UPDATE / DELETE BY ID ================= */
-router
-  .route("/:id")
-  .get(PageController.getPageById)
-  .patch(
-    authController.protect,
-    authController.restrictTo("admin"),
-    PageController.updatePage,
-  )
-  .delete(
-    authController.protect,
-    authController.restrictTo("admin"),
-    PageController.deletePage,
-  );
+/*
+=====================================================
+ADMIN CMS ROUTES
+Only Admin and Super Admin
+=====================================================
+*/
 
+// Get all pages for admin management
+router.get("/", ...protectAdmin, PageController.getPages);
+
+// Create page
+router.post("/", ...protectAdmin, PageController.createPage);
+
+// Preview unpublished or draft page
 router.get(
   "/preview/:slug",
-  authController.protect,
-  authController.restrictTo("admin"),
-  PageController.previewPage,
+  ...protectAdmin,
+  PageController.previewPage
 );
+
+// Get page by ID for admin editing
+router.get("/:id", ...protectAdmin, PageController.getPageById);
+
+// Update page
+router.patch("/:id", ...protectAdmin, PageController.updatePage);
+
+// Delete page
+router.delete("/:id", ...protectAdmin, PageController.deletePage);
 
 module.exports = router;

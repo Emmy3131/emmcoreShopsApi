@@ -1,8 +1,30 @@
+
+const mongoose = require("mongoose");
+
 const Referral = require("../models/RefferalModel");
 const User = require("../models/UserModel");
+const Order = require("../models/OrderModel");
 const WalletTransaction = require("../models/WalletTransactionModel");
 
-const { referralBonus, minimumOrderAmount } = require("../utils/referral");
+const {
+  referralBonus,
+  minimumOrderAmount,
+} = require("../utils/referral");
+
+/*
+=====================================================
+HELPERS
+=====================================================
+*/
+
+const isValidId = (id) => mongoose.isValidObjectId(id);
+
+const isDuplicateKeyError = (error) => error?.code === 11000;
+
+const sameId = (first, second) =>
+  Boolean(first && second && first.toString() === second.toString());
+
+const ELIGIBLE_REFERRAL_STATUSES = ["pending", "qualified"];
 
 /*
 =====================================================
@@ -11,72 +33,83 @@ CREATE REFERRAL AFTER USER SIGNUP
 */
 
 exports.createReferral = async ({ referralCode, newUserId }) => {
-  if (!referralCode) {
+  if (!referralCode || !newUserId || !isValidId(newUserId)) {
     return null;
   }
 
-  const normalizedCode = referralCode.trim().toUpperCase();
+  const normalizedCode = String(referralCode).trim().toUpperCase();
 
-  /*
-  =====================================================
-  FIND REFERRER
-  =====================================================
-  */
+  if (!normalizedCode) return null;
+
+  const newUser = await User.findById(newUserId).select("_id role");
+
+  // Only customer accounts can be referred.
+  if (!newUser || newUser.role !== "user") {
+    return null;
+  }
 
   const referrer = await User.findOne({
     referralCode: normalizedCode,
-  });
+    role: "user",
+    status: "active",
+  }).select("_id");
 
-  if (!referrer) {
+  if (!referrer) return null;
+
+  // Prevent self-referrals.
+  if (sameId(referrer._id, newUser._id)) {
     return null;
   }
 
-  /*
-  =====================================================
-  PREVENT SELF REFERRAL
-  =====================================================
-  */
-
-  if (referrer._id.toString() === newUserId.toString()) {
-    return null;
-  }
-
-  /*
-  =====================================================
-  CHECK DUPLICATE
-  =====================================================
-  */
-
+  // A customer can only have one referrer.
   const existingReferral = await Referral.findOne({
-    referrer: referrer._id,
-    referredUser: newUserId,
+    referredUser: newUser._id,
   });
 
   if (existingReferral) {
-    return existingReferral;
+    return sameId(existingReferral.referrer, referrer._id)
+      ? existingReferral
+      : null;
   }
 
-  /*
-  =====================================================
-  CREATE REFERRAL
-  =====================================================
-  */
+  const configuredBonus = Number(referralBonus);
 
-  const referral = await Referral.create({
-    referrer: referrer._id,
+  if (!Number.isFinite(configuredBonus) || configuredBonus <= 0) {
+    throw new Error("Referral bonus configuration is invalid.");
+  }
 
-    referredUser: newUserId,
+  try {
+    const [referral] = await Referral.create([
+      {
+        referrer: referrer._id,
+        referredUser: newUser._id,
+        referralCode: normalizedCode,
+        status: "pending",
+        rewardAmount: configuredBonus,
+      },
+    ]);
 
-    referralCode: normalizedCode,
+    console.log(
+      `Referral created: ${referrer._id} referred ${newUser._id}`,
+    );
 
-    status: "pending",
+    return referral;
+  } catch (error) {
+    // Handle simultaneous referral creation attempts.
+    if (isDuplicateKeyError(error)) {
+      const existing = await Referral.findOne({
+        referredUser: newUser._id,
+      });
 
-    rewardAmount: referralBonus,
-  });
+      if (existing) {
+        return sameId(existing.referrer, referrer._id)
+          ? existing
+          : null;
+      }
+    }
 
-  console.log(`Referral created: ${referrer._id} referred ${newUserId}`);
-
-  return referral;
+    throw error;
+  }
 };
 
 /*
@@ -84,222 +117,413 @@ exports.createReferral = async ({ referralCode, newUserId }) => {
 PROCESS REFERRAL AFTER SUCCESSFUL PAYMENT
 =====================================================
 
-This is the main function that should be called
-after a successful qualifying payment.
+SECURITY:
+- Retrieve the order directly from the database.
+- Never trust an amount supplied by the frontend.
+- Verify order ownership.
+- Verify successful payment.
+- Reject cancelled orders.
+- Reject refunded orders.
+- Reject pending refunds.
+- Reject partially refunded orders.
+- Credit the wallet and create its transaction atomically.
+- Support pending and qualified referral statuses.
+- Prevent duplicate referral wallet credits.
 =====================================================
 */
 
-/*
-=====================================================
-PROCESS REFERRAL AFTER SUCCESSFUL PAYMENT
-=====================================================
+exports.processOrderReferral = async ({ userId, orderId }) => {
+  if (!isValidId(userId) || !isValidId(orderId)) {
+    throw new Error("Invalid referral user or order ID.");
+  }
 
-Flow:
+  const minimumAmount = Number(minimumOrderAmount);
 
-pending referral
-      ↓
-successful qualifying payment
-      ↓
-credit referrer wallet
-      ↓
-create wallet transaction
-      ↓
-mark referral rewarded
+  if (!Number.isFinite(minimumAmount) || minimumAmount <= 0) {
+    throw new Error("Minimum referral order amount is invalid.");
+  }
 
-The operation is protected against duplicate rewards.
-=====================================================
-*/
+  const session = await mongoose.startSession();
 
-exports.processOrderReferral = async ({ userId, orderId, orderAmount }) => {
   try {
-    /*
-    =====================================================
-    CHECK MINIMUM ORDER AMOUNT
-    =====================================================
-    */
+    let processedReferral = null;
 
-    if (orderAmount < minimumOrderAmount) {
-      console.log(`Order ${orderId} does not qualify for referral bonus.`);
-
-      return null;
-    }
-
-    /*
-    =====================================================
-    FIND PENDING REFERRAL
-    =====================================================
-    */
-
-    const referral = await Referral.findOne({
-      referredUser: userId,
-      status: "pending",
-    });
-
-    if (!referral) {
-      console.log(`No pending referral found for user ${userId}.`);
-
-      return null;
-    }
-
-    /*
-    =====================================================
-    FIND REFERRER
-    =====================================================
-    */
-
-    const referrer = await User.findById(referral.referrer).select(
-      "_id walletBalance",
-    );
-
-    if (!referrer) {
-      console.error(`Referrer not found: ${referral.referrer}`);
-
-      return null;
-    }
-
-    /*
-    =====================================================
-    DUPLICATE PROTECTION
-    =====================================================
-    
-    Check whether this referral bonus has already
-    created a wallet transaction.
-    */
-
-    const transactionReference = `REF-${referral._id}`;
-
-    const existingTransaction = await WalletTransaction.findOne({
-      user: referrer._id,
-      source: "referral",
-      reference: transactionReference,
-    });
-
-    if (existingTransaction) {
-      console.log(`Referral bonus already processed: ${referral._id}`);
+    await session.withTransaction(async () => {
+      // withTransaction can retry its callback.
+      processedReferral = null;
 
       /*
-      Make sure referral is synchronized.
+      ================================================
+      1. VERIFY THE ACTUAL ORDER
+      ================================================
       */
 
-      if (referral.status !== "rewarded") {
-        referral.status = "rewarded";
+      const order = await Order.findById(orderId)
+        .select(
+          "_id user totalPrice paymentStatus orderStatus isPaid paidAt refundStatus refundAmount",
+        )
+        .session(session);
 
-        referral.qualifyingOrder = orderId;
-
-        referral.rewardedAt = referral.rewardedAt || new Date();
-
-        await referral.save();
+      if (!order) {
+        throw new Error("Referral qualifying order was not found.");
       }
 
-      return referral;
-    }
+      if (!sameId(order.user, userId)) {
+        throw new Error("Order does not belong to this customer.");
+      }
 
-    /*
-    =====================================================
-    GET CURRENT BALANCE
-    =====================================================
-    */
+      /*
+      ================================================
+      2. CHECK CANCELLATION AND REFUND STATUS
+      ================================================
+      */
 
-    const balanceBefore = referrer.walletBalance || 0;
+      if (
+        order.paymentStatus === "refunded" ||
+        order.orderStatus === "cancelled" ||
+        ["pending", "completed"].includes(order.refundStatus) ||
+        Number(order.refundAmount || 0) > 0
+      ) {
+        // These orders cannot qualify for referral rewards.
+        return;
+      }
 
-    const balanceAfter = balanceBefore + referral.rewardAmount;
+      /*
+      ================================================
+      3. VERIFY SUCCESSFUL PAYMENT
+      ================================================
+      */
 
-    /*
-    =====================================================
-    CREDIT WALLET
-    =====================================================
+      if (
+        order.paymentStatus !== "paid" ||
+        order.isPaid !== true
+      ) {
+        throw new Error(
+          "Referral reward requires a successfully paid order.",
+        );
+      }
 
-    IMPORTANT:
+      if (!order.paidAt) {
+        throw new Error(
+          "Paid order is missing its payment confirmation date.",
+        );
+      }
 
-    Do NOT use:
+      const orderAmount = Number(order.totalPrice);
 
-        referrer.save()
+      if (
+        !Number.isFinite(orderAmount) ||
+        orderAmount < minimumAmount
+      ) {
+        return;
+      }
 
-    because your User model validates passwordConfirm.
+      /*
+      ================================================
+      4. FIND THE CUSTOMER'S REFERRAL
+      ================================================
+      */
 
-    $inc updates only walletBalance.
-    */
+      const referral = await Referral.findOne({
+        referredUser: userId,
+      }).session(session);
 
-    await User.findByIdAndUpdate(
-      referrer._id,
-      {
-        $inc: {
-          walletBalance: referral.rewardAmount,
+      if (!referral) {
+        return;
+      }
+
+      const transactionReference = `REF-${referral._id}`;
+      const reward = Number(referral.rewardAmount);
+
+      if (!Number.isFinite(reward) || reward <= 0) {
+        throw new Error("Referral reward amount is invalid.");
+      }
+
+      /*
+      ================================================
+      5. CHECK FOR AN EXISTING WALLET TRANSACTION
+      ================================================
+
+      This prevents duplicate wallet credits when the
+      referral service is retried.
+      ================================================
+      */
+
+      const existingTransaction = await WalletTransaction.findOne({
+        user: referral.referrer,
+        source: "referral",
+        reference: transactionReference,
+      }).session(session);
+
+      if (existingTransaction) {
+        const balanceBefore = Number(
+          existingTransaction.balanceBefore,
+        );
+
+        const balanceAfter = Number(
+          existingTransaction.balanceAfter,
+        );
+
+        const validTransaction =
+          existingTransaction.type === "credit" &&
+          existingTransaction.status === "completed" &&
+          Number(existingTransaction.amount) === reward &&
+          Number.isFinite(balanceBefore) &&
+          Number.isFinite(balanceAfter) &&
+          balanceAfter === balanceBefore + reward;
+
+        if (!validTransaction) {
+          throw new Error(
+            "Existing referral transaction is inconsistent. Manual review required.",
+          );
+        }
+
+        /*
+        ==============================================
+        LEGACY RECOVERY
+        ==============================================
+
+        A transaction already exists, but the referral
+        may not have been marked rewarded.
+
+        Synchronize the referral without crediting again.
+        ==============================================
+        */
+
+        if (
+          ELIGIBLE_REFERRAL_STATUSES.includes(referral.status)
+        ) {
+          const synchronizedReferral =
+            await Referral.findOneAndUpdate(
+              {
+                _id: referral._id,
+                status: {
+                  $in: ELIGIBLE_REFERRAL_STATUSES,
+                },
+              },
+              {
+                $set: {
+                  status: "rewarded",
+                  qualifyingOrder: order._id,
+                  rewardedAt: new Date(),
+                },
+              },
+              {
+                new: true,
+                session,
+                runValidators: true,
+              },
+            );
+
+          if (!synchronizedReferral) {
+            throw new Error(
+              "Unable to synchronize the existing referral transaction.",
+            );
+          }
+
+          processedReferral = synchronizedReferral;
+          return;
+        }
+
+        if (referral.status === "rewarded") {
+          processedReferral = referral;
+          return;
+        }
+
+        throw new Error(
+          "A referral transaction exists for a referral that is not eligible.",
+        );
+      }
+
+      /*
+      ================================================
+      6. CHECK REFERRAL STATUS
+      ================================================
+      */
+
+      if (referral.status === "rewarded") {
+        throw new Error(
+          "Referral is marked rewarded but its wallet transaction is missing. Manual review required.",
+        );
+      }
+
+      if (
+        !ELIGIBLE_REFERRAL_STATUSES.includes(referral.status)
+      ) {
+        return;
+      }
+
+      /*
+      ================================================
+      7. VERIFY THE REFERRER
+      ================================================
+      */
+
+      const referrer = await User.findOne({
+        _id: referral.referrer,
+        role: "user",
+        status: "active",
+      })
+        .select("_id walletBalance")
+        .session(session);
+
+      if (!referrer) {
+        throw new Error("Eligible referral account was not found.");
+      }
+
+      const balanceBefore = Number(
+        referrer.walletBalance ?? 0,
+      );
+
+      if (
+        !Number.isFinite(balanceBefore) ||
+        balanceBefore < 0
+      ) {
+        throw new Error("Referrer wallet balance is invalid.");
+      }
+
+      const balanceAfter = balanceBefore + reward;
+
+      if (!Number.isFinite(balanceAfter)) {
+        throw new Error(
+          "Referral wallet balance calculation failed.",
+        );
+      }
+
+      /*
+      ================================================
+      8. CLAIM THE REFERRAL
+      ================================================
+      */
+
+      const claimedReferral = await Referral.findOneAndUpdate(
+        {
+          _id: referral._id,
+          status: {
+            $in: ELIGIBLE_REFERRAL_STATUSES,
+          },
         },
-      },
-      {
-        new: true,
-        runValidators: false,
-      },
-    );
+        {
+          $set: {
+            status: "rewarded",
+            qualifyingOrder: order._id,
+            rewardedAt: new Date(),
+          },
+        },
+        {
+          new: true,
+          session,
+          runValidators: true,
+        },
+      );
 
-    /*
-    =====================================================
-    CREATE WALLET TRANSACTION
-    =====================================================
-    */
+      if (!claimedReferral) {
+        // Abort rather than assume another process credited the wallet.
+        throw new Error(
+          "Unable to claim referral. Please retry the operation.",
+        );
+      }
 
-    await WalletTransaction.create({
-      user: referrer._id,
+      /*
+      ================================================
+      9. CREDIT THE REFERRER'S WALLET
+      ================================================
 
-      type: "credit",
+      The balance condition prevents overwriting a balance
+      that changed after it was read.
+      ================================================
+      */
 
-      source: "referral",
+      const updatedReferrer = await User.findOneAndUpdate(
+        {
+          _id: referrer._id,
+          walletBalance: balanceBefore,
+        },
+        {
+          $inc: {
+            walletBalance: reward,
+          },
+        },
+        {
+          new: true,
+          session,
+          runValidators: true,
+        },
+      );
 
-      title: "Referral Bonus",
+      if (!updatedReferrer) {
+        throw new Error(
+          "Wallet balance changed unexpectedly. Referral transaction aborted.",
+        );
+      }
 
-      amount: referral.rewardAmount,
+      const actualBalanceAfter = Number(
+        updatedReferrer.walletBalance,
+      );
 
-      balanceBefore,
+      if (
+        !Number.isFinite(actualBalanceAfter) ||
+        actualBalanceAfter !== balanceAfter
+      ) {
+        throw new Error(
+          "Referral wallet balance verification failed.",
+        );
+      }
 
-      balanceAfter,
+      /*
+      ================================================
+      10. CREATE WALLET TRANSACTION
+      ================================================
+      */
 
-      reference: transactionReference,
+      await WalletTransaction.create(
+        [
+          {
+            user: referrer._id,
+            type: "credit",
+            source: "referral",
+            title: "Referral Bonus",
+            amount: reward,
+            balanceBefore,
+            balanceAfter: actualBalanceAfter,
+            reference: transactionReference,
+            status: "completed",
+          },
+        ],
+        { session },
+      );
 
-      status: "completed",
+      /*
+      ================================================
+      11. SAVE RESULT
+      ================================================
+      */
+
+      processedReferral = claimedReferral;
+
+      console.log("==========================================");
+      console.log("REFERRAL BONUS SUCCESSFULLY PROCESSED");
+      console.log("Referral:", referral._id.toString());
+      console.log("Referrer:", referrer._id.toString());
+      console.log("Order:", order._id.toString());
+      console.log("Bonus:", `₦${reward.toLocaleString()}`);
+      console.log(
+        "Balance Before:",
+        `₦${balanceBefore.toLocaleString()}`,
+      );
+      console.log(
+        "Balance After:",
+        `₦${actualBalanceAfter.toLocaleString()}`,
+      );
+      console.log("==========================================");
     });
 
-    /*
-    =====================================================
-    UPDATE REFERRAL
-    =====================================================
-    */
-
-    referral.status = "rewarded";
-
-    referral.qualifyingOrder = orderId;
-
-    referral.rewardedAt = new Date();
-
-    await referral.save();
-
-    /*
-    =====================================================
-    SUCCESS LOG
-    =====================================================
-    */
-
-    console.log("==========================================");
-
-    console.log("REFERRAL BONUS SUCCESSFULLY PROCESSED");
-
-    console.log("Referral:", referral._id.toString());
-
-    console.log("Referrer:", referrer._id.toString());
-
-    console.log("Bonus:", `₦${referral.rewardAmount.toLocaleString()}`);
-
-    console.log("Balance Before:", `₦${balanceBefore.toLocaleString()}`);
-
-    console.log("Balance After:", `₦${balanceAfter.toLocaleString()}`);
-
-    console.log("==========================================");
-
-    return referral;
+    return processedReferral;
   } catch (error) {
     console.error("Referral processing error:", error);
-
     throw error;
+  } finally {
+    await session.endSession();
   }
 };
 
@@ -310,9 +534,13 @@ GET USER REFERRAL STATS
 */
 
 exports.getReferralStats = async (userId) => {
+  if (!isValidId(userId)) {
+    throw new Error("Invalid user ID.");
+  }
+
   const referrals = await Referral.find({
     referrer: userId,
-  });
+  }).sort({ createdAt: -1 });
 
   const total = referrals.length;
 
@@ -320,16 +548,26 @@ exports.getReferralStats = async (userId) => {
     (item) => item.status === "rewarded",
   ).length;
 
-  const pending = referrals.filter((item) => item.status === "pending").length;
+  const pending = referrals.filter((item) =>
+    ELIGIBLE_REFERRAL_STATUSES.includes(item.status),
+  ).length;
+
+  const qualified = referrals.filter(
+    (item) => item.status === "qualified",
+  ).length;
 
   const bonus = referrals
     .filter((item) => item.status === "rewarded")
-    .reduce((sum, item) => sum + item.rewardAmount, 0);
+    .reduce(
+      (sum, item) => sum + Number(item.rewardAmount || 0),
+      0,
+    );
 
   return {
     total,
     successful,
     pending,
+    qualified,
     bonus,
     referrals,
   };

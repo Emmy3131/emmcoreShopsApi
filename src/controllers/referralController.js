@@ -1,7 +1,32 @@
 const Referral = require("../models/RefferalModel");
 const User = require("../models/UserModel");
+
 const catchAsync = require("../utils/catchAsync");
 const AppError = require("../utils/appError");
+
+/*
+=====================================================
+ROLE VALIDATION HELPERS
+=====================================================
+*/
+
+const requireCustomer = (req) => {
+  if (!req.user || req.user.role !== "user") {
+    throw new AppError(
+      "You are not authorized to access customer referral information.",
+      403,
+    );
+  }
+};
+
+const requireAdmin = (req) => {
+  if (!req.user || !["admin", "superadmin"].includes(req.user.role)) {
+    throw new AppError(
+      "You are not authorized to access referral management.",
+      403,
+    );
+  }
+};
 
 /*
 =====================================================
@@ -10,6 +35,8 @@ GET MY REFERRAL DASHBOARD
 */
 
 exports.getMyReferralDashboard = catchAsync(async (req, res, next) => {
+  requireCustomer(req);
+
   const userId = req.user._id;
 
   const user = await User.findById(userId).select(
@@ -17,14 +44,14 @@ exports.getMyReferralDashboard = catchAsync(async (req, res, next) => {
   );
 
   if (!user) {
-    return next(new AppError("User not found", 404));
+    return next(new AppError("User not found.", 404));
   }
 
   const referrals = await Referral.find({
     referrer: userId,
   })
-    .populate("referredUser", "firstName lastName email")
-    .sort("-createdAt");
+    .populate("referredUser", "firstName lastName")
+    .sort({ createdAt: -1 });
 
   const totalReferrals = referrals.length;
 
@@ -38,15 +65,20 @@ exports.getMyReferralDashboard = catchAsync(async (req, res, next) => {
 
   const totalBonus = referrals
     .filter((ref) => ref.status === "rewarded")
-    .reduce((sum, ref) => sum + ref.rewardAmount, 0);
+    .reduce((sum, ref) => sum + Number(ref.rewardAmount || 0), 0);
+
+  const frontendUrl = process.env.FRONTEND_URL;
 
   res.status(200).json({
     status: "success",
 
     data: {
-      referralCode: user.referralCode,
+      referralCode: user.referralCode || null,
 
-      referralLink: `${process.env.FRONTEND_URL}/signup?ref=${user.referralCode}`,
+      referralLink:
+        user.referralCode && frontendUrl
+          ? `${frontendUrl.replace(/\/$/, "")}/signup?ref=${encodeURIComponent(user.referralCode)}`
+          : null,
 
       totalReferrals,
 
@@ -63,16 +95,18 @@ exports.getMyReferralDashboard = catchAsync(async (req, res, next) => {
 
 /*
 =====================================================
-GET REFERRAL HISTORY
+GET MY REFERRAL HISTORY
 =====================================================
 */
 
 exports.getReferralHistory = catchAsync(async (req, res, next) => {
+  requireCustomer(req);
+
   const referrals = await Referral.find({
     referrer: req.user._id,
   })
-    .populate("referredUser", "firstName lastName email")
-    .sort("-createdAt");
+    .populate("referredUser", "firstName lastName")
+    .sort({ createdAt: -1 });
 
   res.status(200).json({
     status: "success",
@@ -90,13 +124,12 @@ ADMIN GET ALL REFERRALS
 */
 
 exports.getAllReferrals = catchAsync(async (req, res, next) => {
+  requireAdmin(req);
+
   const referrals = await Referral.find()
-
     .populate("referrer", "firstName lastName email")
-
     .populate("referredUser", "firstName lastName email")
-
-    .sort("-createdAt");
+    .sort({ createdAt: -1 });
 
   res.status(200).json({
     status: "success",

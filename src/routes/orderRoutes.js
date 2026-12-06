@@ -4,11 +4,15 @@ const router = express.Router();
 const orderController = require("../controllers/orderController");
 const authController = require("../controllers/authController");
 
-// ================================================
-// PAYSTACK WEBHOOK
-// Must remain public because Paystack calls it.
-// Signature verification is handled in the controller.
-// ================================================
+/*
+=====================================================
+PAYSTACK WEBHOOK
+=====================================================
+
+Must remain public because Paystack calls it.
+Signature verification happens in the controller.
+=====================================================
+*/
 
 router.post(
   "/webhook",
@@ -16,11 +20,11 @@ router.post(
   orderController.handlePayStackWebhook,
 );
 
-// ================================================
-// PAYMENT VERIFICATION
-// The controller must verify that the order belongs
-// to the authenticated customer or an authorized admin.
-// ================================================
+/*
+=====================================================
+PAYMENT VERIFICATION
+=====================================================
+*/
 
 router.get(
   "/verify-payment",
@@ -28,7 +32,12 @@ router.get(
   orderController.verifyPayment,
 );
 
-// CUSTOMER CHECKOUT
+/*
+=====================================================
+CUSTOMER CHECKOUT
+=====================================================
+*/
+
 router.post(
   "/checkout",
   authController.protect,
@@ -36,7 +45,12 @@ router.post(
   orderController.getCheckoutSession,
 );
 
-// CUSTOMER ORDER HISTORY
+/*
+=====================================================
+CUSTOMER ORDER HISTORY
+=====================================================
+*/
+
 router.get(
   "/my-orders",
   authController.protect,
@@ -44,9 +58,11 @@ router.get(
   orderController.getMyOrders,
 );
 
-// ================================================
-// ADMIN: GET ALL ORDERS
-// ================================================
+/*
+=====================================================
+ADMIN: GET ALL ORDERS
+=====================================================
+*/
 
 router.get(
   "/",
@@ -55,16 +71,23 @@ router.get(
   orderController.getAllOrders,
 );
 
-// ================================================
-// GET ONE ORDER
-// Controller must enforce ownership.
-// ================================================
+/*
+=====================================================
+GET SINGLE ORDER
+=====================================================
+
+The controller checks ownership or administrative
+read permission.
+=====================================================
+*/
 
 router.get("/:id", authController.protect, orderController.getOrder);
 
-// ================================================
-// UPDATE ORDER STATUS
-// ================================================
+/*
+=====================================================
+UPDATE ORDER STATUS
+=====================================================
+*/
 
 router.patch(
   "/:id",
@@ -73,10 +96,15 @@ router.patch(
   orderController.updateOrderStatus,
 );
 
-// ================================================
-// DELETE ORDER
-// Restricted to full administrators.
-// ================================================
+/*
+=====================================================
+DELETE ORDER
+=====================================================
+
+Only full administrators can delete eligible orders.
+The controller also protects paid financial records.
+=====================================================
+*/
 
 router.delete(
   "/:id",

@@ -19,6 +19,8 @@ router.get("/related/:id", productController.getRelatedProducts);
 
 // ================================================
 // ADMIN PRODUCT STATISTICS
+// Admin and Super Admin: full access
+// Sub Admin: requires products:read
 // ================================================
 
 router.get(
@@ -30,6 +32,7 @@ router.get(
 
 // ================================================
 // CREATE PRODUCT
+// Requires products:create
 // ================================================
 
 router.post(
@@ -42,6 +45,7 @@ router.post(
 
 // ================================================
 // UPDATE PRODUCT
+// Requires products:update
 // ================================================
 
 router.patch(
@@ -54,6 +58,7 @@ router.patch(
 
 // ================================================
 // PRODUCT ACTIONS
+// All require products:update
 // ================================================
 
 router.patch(
@@ -86,6 +91,7 @@ router.patch(
 
 // ================================================
 // DELETE PRODUCT
+// Requires products:delete
 // ================================================
 
 router.delete(
@@ -97,7 +103,7 @@ router.delete(
 
 // ================================================
 // GET SINGLE PRODUCT
-// Keep this public route after administrative routes.
+// Public storefront access
 // ================================================
 
 router.get("/:id", productController.getProduct);

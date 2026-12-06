@@ -1,15 +1,16 @@
+
 const mongoose = require("mongoose");
 
 const reviewSchema = new mongoose.Schema(
   {
     product: {
-      type: mongoose.Schema.ObjectId,
+      type: mongoose.Schema.Types.ObjectId,
       ref: "Product",
       required: true,
     },
 
     user: {
-      type: mongoose.Schema.ObjectId,
+      type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       required: true,
     },
@@ -39,14 +40,13 @@ const reviewSchema = new mongoose.Schema(
   }
 );
 
+// Prevent one customer from reviewing the same product more than once.
 reviewSchema.index(
-  {
-    product: 1,
-    user: 1,
-  },
-  {
-    unique: true,
-  }
+  { product: 1, user: 1 },
+  { unique: true }
 );
+
+// Improve product review retrieval.
+reviewSchema.index({ product: 1, status: 1, createdAt: -1 });
 
 module.exports = mongoose.model("Review", reviewSchema);

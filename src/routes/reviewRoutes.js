@@ -1,29 +1,78 @@
-
 const express = require("express");
 const router = express.Router();
 
 const ReviewController = require("../controllers/reviewController");
 const authController = require("../controllers/authController");
 
-// PUBLIC
+/*
+=====================================================
+PUBLIC REVIEW ROUTES
+=====================================================
+*/
+
+// View product reviews
 router.get("/:productId", ReviewController.getProductReviews);
 
-// ALL AUTHENTICATED USERS
-router.use(authController.protect);
+/*
+=====================================================
+CUSTOMER REVIEW ROUTES
+Only customer accounts
+=====================================================
+*/
 
-// USERS CAN CREATE AND UPDATE THEIR REVIEWS
-router.post("/:productId", ReviewController.createReview);
-router.patch("/:id", ReviewController.updateReview);
+// Create a review
+router.post(
+  "/:productId",
+  authController.protect,
+  authController.restrictTo("user"),
+  ReviewController.createReview,
+);
 
-// ADMIN AND SUPER ADMIN
-router.use(authController.restrictTo("admin", "superadmin"));
+// Update a review
+router.patch(
+  "/:id",
+  authController.protect,
+  authController.restrictTo("user"),
+  ReviewController.updateReview,
+);
 
-router.get("/", ReviewController.getAllReviews);
+/*
+=====================================================
+ADMIN REVIEW MODERATION
+Admin and Super Admin only
+=====================================================
+*/
 
-router.patch("/:id/approve", ReviewController.approveReview);
+// Get all reviews
+router.get(
+  "/",
+  authController.protect,
+  authController.restrictTo("admin", "superadmin"),
+  ReviewController.getAllReviews,
+);
 
-router.patch("/:id/reject", ReviewController.rejectReview);
+// Approve review
+router.patch(
+  "/:id/approve",
+  authController.protect,
+  authController.restrictTo("admin", "superadmin"),
+  ReviewController.approveReview,
+);
 
-router.delete("/:id", ReviewController.deleteReview);
+// Reject review
+router.patch(
+  "/:id/reject",
+  authController.protect,
+  authController.restrictTo("admin", "superadmin"),
+  ReviewController.rejectReview,
+);
+
+// Delete review
+router.delete(
+  "/:id",
+  authController.protect,
+  authController.restrictTo("admin", "superadmin"),
+  ReviewController.deleteReview,
+);
 
 module.exports = router;

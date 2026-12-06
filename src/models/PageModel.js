@@ -6,6 +6,7 @@ const pageSchema = new mongoose.Schema(
       type: String,
       required: [true, "Page title is required"],
       trim: true,
+      maxlength: [150, "Page title cannot exceed 150 characters"],
     },
 
     slug: {
@@ -14,6 +15,8 @@ const pageSchema = new mongoose.Schema(
       unique: true,
       lowercase: true,
       trim: true,
+      maxlength: [180, "Page slug cannot exceed 180 characters"],
+      match: [/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Please provide a valid URL slug"],
     },
 
     content: {
@@ -24,6 +27,8 @@ const pageSchema = new mongoose.Schema(
     metaDescription: {
       type: String,
       default: "",
+      trim: true,
+      maxlength: [320, "Meta description cannot exceed 320 characters"],
     },
 
     status: {

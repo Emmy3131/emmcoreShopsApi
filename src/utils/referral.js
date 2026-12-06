@@ -1,4 +1,4 @@
-const referralBonus = 5000;
+const referralBonus = 1200;
 
 const minimumOrderAmount = 10000;
 

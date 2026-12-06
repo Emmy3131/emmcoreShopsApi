@@ -1,31 +1,43 @@
 const express = require("express");
-
 const router = express.Router();
 
 const referralController = require("../controllers/referralController");
-
 const authController = require("../controllers/authController");
 
 /*
 ====================================
-PROTECTED USER ROUTES
+CUSTOMER REFERRAL ROUTES
 ====================================
 */
 
-router.use(authController.protect);
+// Only customer accounts can access their referral dashboard.
+router.get(
+  "/me",
+  authController.protect,
+  authController.restrictTo("user"),
+  referralController.getMyReferralDashboard,
+);
 
-router.get("/me", referralController.getMyReferralDashboard);
-
-router.get("/history", referralController.getReferralHistory);
+// Only customer accounts can view their referral history.
+router.get(
+  "/history",
+  authController.protect,
+  authController.restrictTo("user"),
+  referralController.getReferralHistory,
+);
 
 /*
 ====================================
-ADMIN ROUTES
+ADMIN REFERRAL MANAGEMENT
 ====================================
 */
 
-router.use(authController.restrictTo("admin"));
-
-router.get("/", referralController.getAllReferrals);
+// Admin and Super Admin only.
+router.get(
+  "/",
+  authController.protect,
+  authController.restrictTo("admin", "superadmin"),
+  referralController.getAllReferrals,
+);
 
 module.exports = router;
